@@ -508,23 +508,30 @@ struct AgentSessionDetailView: View {
             .controlSize(.small)
             .tint(.cyan)
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canSendToSession)
-            .help(canSendToSession ? "Send" : "Wait for this Codex task to finish before replying")
+            .help(sendButtonHelp)
         }
     }
 
     private var canSendToSession: Bool {
         store.controlState.isConnected
             && store.isInteractive(session.id)
-            && (!session.status.isActive || store.isManagedByOrbis(session.id))
     }
 
     private var composerPlaceholder: String {
         if !store.isInteractive(session.id) {
             return "Open in Codex to continue…"
         }
+        if store.hasQueuedMessage(for: session.id) {
+            return "Reply queued — add another…"
+        }
+        return "Reply to Codex…"
+    }
+
+    private var sendButtonHelp: String {
+        guard canSendToSession else { return "Open this task in Codex to continue" }
         return session.status.isActive && !store.isManagedByOrbis(session.id)
-            ? "Codex is working — reply when finished…"
-            : "Reply to Codex…"
+            ? "Queue for the next Codex turn"
+            : "Send"
     }
 
     private func sendDraft() {
@@ -747,7 +754,7 @@ struct AgentSessionCompletionCompactView: View {
                     .font(.system(size: 8, weight: .bold))
                     .opacity(0.65)
             }
-            .foregroundStyle(.black.opacity(0.88))
+            .foregroundStyle(.white.opacity(0.94))
             .padding(.horizontal, 8)
             .frame(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
             .contentShape(Rectangle())

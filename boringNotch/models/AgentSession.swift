@@ -162,6 +162,7 @@ final class AgentSessionsStore: ObservableObject {
     @Published private(set) var resolvingActionIDs = Set<String>()
     @Published private(set) var interactionErrors: [String: String] = [:]
     @Published private(set) var unavailableTranscriptIDs = Set<String>()
+    @Published private(set) var queuedMessages: [String: [String]] = [:]
     @Published private(set) var latestCompletedSessionID: String?
     @Published private(set) var latestAttentionSessionID: String?
 
@@ -173,6 +174,7 @@ final class AgentSessionsStore: ObservableObject {
     private var runtimeStatuses: [String: CodexThreadRuntimeStatus] = [:]
     private var recentCompletions: [String: Date] = [:]
     private var confirmedCompletedThreadIDs = Set<String>()
+    private var pendingQueuedMessages: [String: [String]] = [:]
     private let controlClient = CodexAppServerClient.shared
 
     private init() {
@@ -234,23 +236,17 @@ final class AgentSessionsStore: ObservableObject {
         managedActiveTurnIDs[sessionID] != nil
     }
 
-    func isOwnedByOrbis(_ sessionID: String) -> Bool {
-        orbisThreadIDs.contains(sessionID)
-    }
-
     func isInteractive(_ sessionID: String) -> Bool {
         !unavailableTranscriptIDs.contains(sessionID)
+    }
+
+    func hasQueuedMessage(for sessionID: String) -> Bool {
+        !(queuedMessages[sessionID] ?? []).isEmpty
     }
 
     func sendMessage(_ text: String, to sessionID: String) {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
-        if let session = sessions.first(where: { $0.id == sessionID }),
-           session.status.isActive,
-           !isManagedByOrbis(sessionID) {
-            interactionErrors[sessionID] = "Codex Desktop is already working on this task. Wait for it to finish before sending from Orbis."
-            return
-        }
         interactionErrors.removeValue(forKey: sessionID)
         transcripts[sessionID, default: []].append(
             CodexLiveMessage(
@@ -260,6 +256,16 @@ final class AgentSessionsStore: ObservableObject {
                 createdAt: Date()
             )
         )
+
+        if let session = sessions.first(where: { $0.id == sessionID }),
+           session.status.isActive,
+           !isManagedByOrbis(sessionID) {
+            queuedMessages[sessionID, default: []].append(message)
+            updateSession(sessionID) { session in
+                session.summary = "Reply queued — sends after the current turn"
+            }
+            return
+        }
         controlClient.sendMessage(threadID: sessionID, text: message)
     }
 
@@ -313,6 +319,12 @@ final class AgentSessionsStore: ObservableObject {
         updateSession(sessionID) { session in
             session.status = .idle
             session.summary = "Ready for a new message"
+        }
+    }
+
+    func acknowledgeCompletion(_ sessionID: String) {
+        if latestCompletedSessionID == sessionID {
+            latestCompletedSessionID = nil
         }
     }
 
@@ -424,8 +436,9 @@ final class AgentSessionsStore: ObservableObject {
                     .filter { runtimeStatuses[$0.id]?.isActive == true || $0.isActive }
                     .map(\.id)
             )
+            let newlyCompletedIDs = previouslyActiveIDs.subtracting(newlyActiveIDs)
             let now = Date()
-            for completedID in previouslyActiveIDs.subtracting(newlyActiveIDs) {
+            for completedID in newlyCompletedIDs where !hasQueuedMessage(for: completedID) {
                 recentCompletions[completedID] = now
                 if managedActiveTurnIDs.isEmpty {
                     latestCompletedSessionID = completedID
@@ -458,6 +471,9 @@ final class AgentSessionsStore: ObservableObject {
                         session.status = .idle
                     }
                 }
+                if self.hasQueuedMessage(for: session.id), session.status.isActive {
+                    session.summary = "Reply queued — sends after the current turn"
+                }
                 return session
             }
             let activeSessions = allSessions.filter { $0.status.isActive }
@@ -465,6 +481,9 @@ final class AgentSessionsStore: ObservableObject {
                 .filter { !$0.status.isActive }
                 .prefix(Self.maxRecentIdleSessions)
             sessions = activeSessions + recentIdleSessions
+            for completedID in newlyCompletedIDs {
+                sendQueuedMessagesIfNeeded(to: completedID)
+            }
             controlClient.refreshThreadStatuses()
             sourceState = .live
             sourceMessage = nil
@@ -557,6 +576,7 @@ final class AgentSessionsStore: ObservableObject {
             guard let self else { return }
             for (threadID, status) in statuses
                 where self.runtimeStatuses[threadID]?.isActive == true && !status.isActive && !status.hasSystemError
+                    && !self.hasQueuedMessage(for: threadID)
             {
                 self.recentCompletions[threadID] = Date()
                 if self.managedActiveTurnIDs.isEmpty {
@@ -592,6 +612,9 @@ final class AgentSessionsStore: ObservableObject {
                         session.status = .blocked
                         session.summary = "Codex reported a system error"
                     }
+                }
+                if !status.isActive && !status.hasSystemError {
+                    self.sendQueuedMessagesIfNeeded(to: threadID)
                 }
             }
         }
@@ -633,6 +656,7 @@ final class AgentSessionsStore: ObservableObject {
         }
         controlClient.onTurnStarted = { [weak self] threadID, turnID in
             guard let self else { return }
+            self.pendingQueuedMessages.removeValue(forKey: threadID)
             self.managedActiveTurnIDs[threadID] = turnID
             self.recentCompletions.removeValue(forKey: threadID)
             self.latestAttentionSessionID = threadID
@@ -668,6 +692,12 @@ final class AgentSessionsStore: ObservableObject {
         controlClient.onError = { [weak self] threadID, message in
             guard let self else { return }
             if let threadID {
+                if self.managedActiveTurnIDs[threadID] == "queued" {
+                    self.managedActiveTurnIDs.removeValue(forKey: threadID)
+                    if let messages = self.pendingQueuedMessages.removeValue(forKey: threadID) {
+                        self.queuedMessages[threadID, default: []].insert(contentsOf: messages, at: 0)
+                    }
+                }
                 self.interactionErrors[threadID] = message
                 for action in self.pendingActions where action.threadID == threadID {
                     self.resolvingActionIDs.remove(action.id)
@@ -683,6 +713,21 @@ final class AgentSessionsStore: ObservableObject {
     private func updateSession(_ sessionID: String, mutation: (inout AgentSession) -> Void) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         mutation(&sessions[index])
+    }
+
+    private func sendQueuedMessagesIfNeeded(to sessionID: String) {
+        guard let messages = queuedMessages.removeValue(forKey: sessionID), !messages.isEmpty else { return }
+        pendingQueuedMessages[sessionID] = messages
+        managedActiveTurnIDs[sessionID] = "queued"
+        recentCompletions.removeValue(forKey: sessionID)
+        if latestCompletedSessionID == sessionID {
+            latestCompletedSessionID = nil
+        }
+        updateSession(sessionID) { session in
+            session.status = .working
+            session.summary = "Sending your queued reply"
+        }
+        controlClient.sendMessage(threadID: sessionID, text: messages.joined(separator: "\n\n"))
     }
 
     private static func makeSession(from snapshot: CodexThreadSnapshot) -> AgentSession {

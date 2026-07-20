@@ -124,7 +124,7 @@ struct ContentView: View {
 
     private var notchSurfaceColor: Color {
         showsAgentCompletion
-            ? Color(red: 0.20, green: 0.84, blue: 0.42)
+            ? Color(red: 0.62, green: 0.22, blue: 0.92)
             : .black
     }
 
@@ -376,6 +376,7 @@ struct ContentView: View {
                                 vm.notchState == .closed,
                                 !vm.hideOnClosed {
                           AgentSessionCompletionCompactView(session: completedSession) {
+                              agentSessions.acknowledgeCompletion(completedSession.id)
                               presentAgentSession(completedSession.id)
                           }
                           .transition(.opacity)
