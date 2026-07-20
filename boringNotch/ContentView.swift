@@ -629,6 +629,15 @@ struct ContentView: View {
                 guard !Task.isCancelled else { return }
                 
                 await MainActor.run {
+                    // Resizing the notch can emit a transient hover-exit
+                    // event even though the pointer is still over the new
+                    // window bounds. Do not close in that case, otherwise
+                    // hover-open immediately reopens it in a loop.
+                    guard !self.vm.isMouseHovering() else {
+                        self.isHovering = true
+                        return
+                    }
+
                     withAnimation(animationSpring) {
                         self.isHovering = false
                     }
