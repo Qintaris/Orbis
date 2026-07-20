@@ -5,6 +5,7 @@
 //  Dense local supervisor UI for parallel agent sessions.
 //
 
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -808,5 +809,42 @@ struct AgentSessionCompactStatusView: View {
                 ? "One agent session is working"
                 : "\(store.activeCount) agent sessions are active"
         )
+    }
+}
+
+@MainActor
+struct KickbacksCompactAdView: View {
+    @EnvironmentObject var vm: BoringViewModel
+    let creative: KickbacksCreative
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(creative.clickUrl)
+        } label: {
+            HStack(spacing: 5) {
+                Text("AD")
+                    .font(.system(size: 7, weight: .black, design: .rounded))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(.green, in: Capsule())
+
+                Text(creative.adText)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(.green)
+            }
+            .padding(.horizontal, 8)
+            .frame(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Sponsored by Kickbacks — open advertiser")
+        .accessibilityLabel("Sponsored by Kickbacks: \(creative.adText)")
     }
 }

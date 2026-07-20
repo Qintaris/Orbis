@@ -382,6 +382,21 @@ final class XPCHelperClient: NSObject {
         }
     }
 
+    // MARK: - Kickbacks
+
+    nonisolated func currentKickbacksCreative() async -> (data: Data?, error: String?) {
+        do {
+            let service = await MainActor.run { ensureRemoteService() }
+            return try await service.withContinuation { service, continuation in
+                service.currentKickbacksCreative { data, error in
+                    continuation.resume(returning: (data, error))
+                }
+            }
+        } catch {
+            return (nil, "Orbis could not reach the local Kickbacks integration.")
+        }
+    }
+
     // MARK: - Codex App Server
 
     nonisolated func startCodexAppServer() async -> (started: Bool, error: String?) {

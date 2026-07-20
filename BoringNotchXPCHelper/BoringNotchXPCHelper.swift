@@ -347,6 +347,63 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         stopLunarEventStream(reason: nil)
     }
 
+    // MARK: - Kickbacks
+
+    @objc func currentKickbacksCreative(with reply: @escaping (Data?, String?) -> Void) {
+        let kickbacksDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".vibe-ads", isDirectory: true)
+        let enabledURL = kickbacksDirectory.appendingPathComponent("codex.enabled")
+        let creativeURL = kickbacksDirectory.appendingPathComponent("cli-ad.json")
+
+        guard FileManager.default.fileExists(atPath: enabledURL.path) else {
+            reply(nil, "Kickbacks is not enabled for Codex.")
+            return
+        }
+
+        do {
+            let values = try creativeURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true,
+                  let fileSize = values.fileSize,
+                  fileSize <= 64 * 1_024
+            else {
+                reply(nil, "Kickbacks creative is unavailable.")
+                return
+            }
+
+            let data = try Data(contentsOf: creativeURL, options: .mappedIfSafe)
+            guard data.count <= 64 * 1_024,
+                  let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawText = source["adText"] as? String
+            else {
+                reply(nil, "Kickbacks has no readable creative.")
+                return
+            }
+
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 240,
+                  let rawClickURL = source["clickUrl"] as? String,
+                  let clickURL = URL(string: rawClickURL),
+                  clickURL.scheme == "https",
+                  clickURL.host != nil
+            else {
+                reply(nil, "Kickbacks returned an invalid creative.")
+                return
+            }
+
+            var sanitized: [String: Any] = [
+                "adText": text,
+                "clickUrl": clickURL.absoluteString
+            ]
+            if let timestamp = source["ts"] as? NSNumber {
+                sanitized["ts"] = timestamp
+            }
+
+            reply(try JSONSerialization.data(withJSONObject: sanitized), nil)
+        } catch {
+            reply(nil, "Kickbacks creative is unavailable.")
+        }
+    }
+
     // MARK: - Codex App Server
 
     @objc func startCodexAppServer(with reply: @escaping (Bool, String?) -> Void) {

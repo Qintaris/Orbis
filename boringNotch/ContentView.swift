@@ -20,6 +20,7 @@ struct ContentView: View {
 
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject var agentSessions = AgentSessionsStore.shared
+    @ObservedObject var kickbacks = KickbacksIntegration.shared
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var brightnessManager = BrightnessManager.shared
@@ -44,6 +45,7 @@ struct ContentView: View {
 
     private let extendedHoverPadding: CGFloat = 30
     private let zeroHeightHoverPadding: CGFloat = 10
+    private let hoverExitDelay: Duration = .milliseconds(320)
 
     // MARK: - Corner Radius Scaling
     private var cornerRadiusScaleFactor: CGFloat? {
@@ -216,7 +218,14 @@ struct ContentView: View {
                     .onChange(of: agentSessions.latestCompletedSessionID) { _, sessionID in
                         presentAgentSession(sessionID)
                     }
-                    .onChange(of: coordinator.currentView) { _, _ in
+                    .onChange(of: coordinator.currentView) { previousView, currentView in
+                        // A detail selection controls the expanded 420 pt Agent
+                        // layout. Clear it when leaving Agents so returning by
+                        // hover stays compact; details expand only after an
+                        // explicit session click.
+                        if previousView == .agents && currentView != .agents {
+                            agentSessions.selectedSessionID = nil
+                        }
                         updateAgentSessionNotchSize()
                     }
                     .onChange(of: vm.isBatteryPopoverActive) {
@@ -349,8 +358,13 @@ struct ContentView: View {
                           )
                               .transition(.opacity)
                       } else if agentSessions.hasActiveSessions && vm.notchState == .closed && !vm.hideOnClosed {
-                          AgentSessionCompactStatusView(store: agentSessions)
-                              .transition(.opacity)
+                          if kickbacks.isConnected, let creative = kickbacks.creative {
+                              KickbacksCompactAdView(creative: creative)
+                                  .transition(.opacity)
+                          } else {
+                              AgentSessionCompactStatusView(store: agentSessions)
+                                  .transition(.opacity)
+                          }
                       } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
                           MusicLiveActivity()
                               .frame(alignment: .center)
@@ -642,7 +656,10 @@ struct ContentView: View {
             }
         } else {
             hoverTask = Task {
-                try? await Task.sleep(for: .milliseconds(100))
+                // Tab hover selection waits 140 ms. Give SwiftUI's transient
+                // exit/enter pair enough time to settle so the close task
+                // cannot win the race and create a close/reopen bounce.
+                try? await Task.sleep(for: hoverExitDelay)
                 guard !Task.isCancelled else { return }
                 
                 await MainActor.run {
