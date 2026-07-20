@@ -7,6 +7,7 @@
 
 import AppKit
 import ApplicationServices
+import Darwin
 import IOKit
 
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
@@ -349,63 +350,153 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
     // MARK: - Kickbacks
 
-    @objc func currentKickbacksCreative(with reply: @escaping (Data?, String?) -> Void) {
-        let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
-        let kickbacksDirectories = [".kickbacks", ".vibe-ads"].map {
-            homeDirectory.appendingPathComponent($0, isDirectory: true)
-        }
-        let enabledDirectories = kickbacksDirectories.filter {
-            FileManager.default.fileExists(
-                atPath: $0.appendingPathComponent("codex.enabled").path
-            )
-        }
-
-        guard !enabledDirectories.isEmpty else {
-            reply(nil, "Kickbacks is not enabled for Codex.")
-            return
-        }
-
-        for kickbacksDirectory in enabledDirectories {
-            let creativeURL = kickbacksDirectory.appendingPathComponent("cli-ad.json")
-
-            guard let sanitized = sanitizedKickbacksCreative(at: creativeURL) else {
-                continue
-            }
-
-            reply(sanitized, nil)
-            return
-        }
-
-        reply(nil, "Kickbacks has no current public creative for Orbis.")
+    private enum KickbacksCreativeReadResult {
+        case notEnabled
+        case creative(Data)
+        case unavailable
     }
 
-    private func sanitizedKickbacksCreative(at creativeURL: URL) -> Data? {
-        do {
-            let values = try creativeURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values.isRegularFile == true,
-                  let fileSize = values.fileSize,
-                  fileSize <= 64 * 1_024
-            else {
+    @objc func currentKickbacksCreative(with reply: @escaping (Data?, String?) -> Void) {
+        let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+        let currentDirectory = homeDirectory.appendingPathComponent(".kickbacks", isDirectory: true)
+
+        switch kickbacksCreative(in: currentDirectory) {
+        case .creative(let data):
+            reply(data, nil)
+            return
+        case .unavailable:
+            reply(nil, "Kickbacks V2 has no current public creative for Orbis.")
+            return
+        case .notEnabled:
+            break
+        }
+
+        let legacyDirectory = homeDirectory.appendingPathComponent(".vibe-ads", isDirectory: true)
+        switch kickbacksCreative(in: legacyDirectory) {
+        case .creative(let data):
+            reply(data, nil)
+        case .unavailable:
+            reply(nil, "Kickbacks has no current public creative for Orbis.")
+        case .notEnabled:
+            reply(nil, "Kickbacks is not enabled for Codex.")
+        }
+    }
+
+    private func kickbacksCreative(in directoryURL: URL) -> KickbacksCreativeReadResult {
+        var directoryMetadata = stat()
+        let lstatResult = directoryURL.path.withCString { lstat($0, &directoryMetadata) }
+        guard lstatResult == 0 else {
+            return errno == ENOENT ? .notEnabled : .unavailable
+        }
+        guard directoryMetadata.st_mode & S_IFMT == S_IFDIR else {
+            return .unavailable
+        }
+
+        let directoryDescriptor = directoryURL.path.withCString {
+            Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard directoryDescriptor >= 0 else {
+            return .unavailable
+        }
+        defer { Darwin.close(directoryDescriptor) }
+
+        var enabledMetadata = stat()
+        let enabledResult = "codex.enabled".withCString {
+            fstatat(directoryDescriptor, $0, &enabledMetadata, AT_SYMLINK_NOFOLLOW)
+        }
+        guard enabledResult == 0 else {
+            return errno == ENOENT ? .notEnabled : .unavailable
+        }
+        guard (enabledMetadata.st_mode & S_IFMT) == S_IFREG else {
+            return .unavailable
+        }
+
+        guard let data = readBoundedRegularFile(
+            named: "cli-ad.json",
+            in: directoryDescriptor,
+            maximumBytes: 64 * 1_024
+        ), let sanitized = sanitizedKickbacksCreative(from: data)
+        else {
+            return .unavailable
+        }
+
+        return .creative(sanitized)
+    }
+
+    private func readBoundedRegularFile(
+        named filename: String,
+        in directoryDescriptor: Int32,
+        maximumBytes: Int
+    ) -> Data? {
+        let fileDescriptor = filename.withCString {
+            openat(directoryDescriptor, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard fileDescriptor >= 0 else {
+            return nil
+        }
+        defer { Darwin.close(fileDescriptor) }
+
+        var metadata = stat()
+        guard fstat(fileDescriptor, &metadata) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG,
+              metadata.st_size >= 0,
+              metadata.st_size <= maximumBytes
+        else {
+            return nil
+        }
+
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 8 * 1_024)
+        while data.count <= maximumBytes {
+            let remaining = maximumBytes + 1 - data.count
+            let requestedBytes = min(buffer.count, remaining)
+            let bytesRead = buffer.withUnsafeMutableBytes {
+                Darwin.read(fileDescriptor, $0.baseAddress, requestedBytes)
+            }
+            guard bytesRead >= 0 else {
                 return nil
             }
+            guard bytesRead > 0 else {
+                break
+            }
+            data.append(contentsOf: buffer.prefix(bytesRead))
+        }
 
-            let data = try Data(contentsOf: creativeURL, options: .mappedIfSafe)
-            guard data.count <= 64 * 1_024,
-                  let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        return data.count <= maximumBytes ? data : nil
+    }
+
+    private func sanitizedKickbacksCreative(from data: Data) -> Data? {
+        do {
+            guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let rawText = source["adText"] as? String
             else {
                 return nil
             }
 
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text.count <= 240,
+            guard !text.isEmpty,
+                  text.count <= 240,
+                  text.utf8.count <= 1_024,
                   let timestamp = source["ts"] as? NSNumber,
-                  Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue >= -60_000,
-                  Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue <= 10 * 60 * 1_000,
+                  CFGetTypeID(timestamp) != CFBooleanGetTypeID(),
+                  timestamp.doubleValue.isFinite,
+                  timestamp.doubleValue.rounded() == timestamp.doubleValue
+            else {
+                return nil
+            }
+
+            let ageMilliseconds = Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue
+            guard ageMilliseconds >= -60_000,
+                  ageMilliseconds <= 10 * 60 * 1_000,
                   let rawClickURL = source["clickUrl"] as? String,
-                  let clickURL = URL(string: rawClickURL),
-                  clickURL.scheme == "https",
-                  clickURL.host != nil
+                  rawClickURL.utf8.count <= 2_048,
+                  let components = URLComponents(string: rawClickURL),
+                  components.scheme?.lowercased() == "https",
+                  components.host?.isEmpty == false,
+                  components.user == nil,
+                  components.password == nil,
+                  components.port == nil,
+                  let clickURL = components.url
             else {
                 return nil
             }

@@ -172,6 +172,7 @@ final class AgentSessionsStore: ObservableObject {
     private var managedActiveTurnIDs: [String: String] = [:]
     private var orbisThreadIDs = Set<String>()
     private var runtimeStatuses: [String: CodexThreadRuntimeStatus] = [:]
+    private var lifecycleActiveThreadIDs = Set<String>()
     private var recentCompletions: [String: Date] = [:]
     private var confirmedCompletedThreadIDs = Set<String>()
     private var pendingQueuedMessages: [String: [String]] = [:]
@@ -426,6 +427,7 @@ final class AgentSessionsStore: ObservableObject {
             }.value
 
             guard !Task.isCancelled else { return }
+            lifecycleActiveThreadIDs = Set(snapshots.filter(\.isActive).map(\.id))
             let previouslyActiveIDs = Set(
                 sessions
                     .filter { $0.status.isActive && managedActiveTurnIDs[$0.id] == nil }
@@ -454,21 +456,19 @@ final class AgentSessionsStore: ObservableObject {
                 } else if confirmedCompletedThreadIDs.contains(session.id) || recentCompletions[session.id] != nil {
                     session.status = .completed
                     session.summary = "Task finished — ready for review"
+                } else if snapshot.isActive {
+                    session.status = .working
+                    session.summary = "Codex has an unfinished active turn"
                 } else if let runtimeStatus = runtimeStatuses[session.id] {
                     if runtimeStatus.needsAttention {
                         session.status = .waiting
                         session.summary = "Waiting for your decision"
-                    } else if runtimeStatus.isActive {
-                        session.status = .working
-                        session.summary = "Codex is working on this task"
                     } else if runtimeStatus.hasSystemError {
                         session.status = .blocked
                         session.summary = "Codex reported a system error"
-                    } else if snapshot.isActive {
-                        session.status = .working
-                        session.summary = "Recent Codex activity detected"
                     } else {
                         session.status = .idle
+                        session.summary = "No active Codex turn"
                     }
                 }
                 if self.hasQueuedMessage(for: session.id), session.status.isActive {
@@ -518,7 +518,14 @@ final class AgentSessionsStore: ObservableObject {
         controlClient.$connectionState
             .removeDuplicates()
             .sink { [weak self] state in
-                self?.controlState = state
+                guard let self else { return }
+                self.controlState = state
+                guard !state.isConnected else { return }
+
+                // Refresh from bounded task lifecycle markers instead of
+                // retaining stale app-server status.
+                self.runtimeStatuses.removeAll(keepingCapacity: true)
+                self.refreshNow()
             }
             .store(in: &cancellables)
 
@@ -602,18 +609,26 @@ final class AgentSessionsStore: ObservableObject {
                     if self.confirmedCompletedThreadIDs.contains(threadID) || self.recentCompletions[threadID] != nil {
                         session.status = .completed
                         session.summary = "Task finished — ready for review"
+                    } else if self.lifecycleActiveThreadIDs.contains(threadID) {
+                        session.status = .working
+                        session.summary = "Codex has an unfinished active turn"
                     } else if status.needsAttention {
                         session.status = .waiting
                         session.summary = "Waiting for your decision"
-                    } else if status.isActive {
+                    } else if status.isActive && self.orbisThreadIDs.contains(threadID) {
                         session.status = .working
                         session.summary = "Codex is working on this task"
                     } else if status.hasSystemError {
                         session.status = .blocked
                         session.summary = "Codex reported a system error"
+                    } else {
+                        session.status = .idle
+                        session.summary = "No active Codex turn"
                     }
                 }
-                if !status.isActive && !status.hasSystemError {
+                if !status.isActive && !status.hasSystemError
+                    && !self.lifecycleActiveThreadIDs.contains(threadID)
+                {
                     self.sendQueuedMessagesIfNeeded(to: threadID)
                 }
             }
@@ -731,6 +746,8 @@ final class AgentSessionsStore: ObservableObject {
     }
 
     private static func makeSession(from snapshot: CodexThreadSnapshot) -> AgentSession {
+        // A session is Working only when its bounded rollout tail contains a
+        // task_started lifecycle marker newer than its completion marker.
         let status: AgentSessionStatus = snapshot.isActive ? .working : .idle
         let updatedAt = Date(timeIntervalSince1970: Double(snapshot.updatedAtMilliseconds) / 1_000)
         let relativeFormatter = RelativeDateTimeFormatter()
@@ -740,7 +757,7 @@ final class AgentSessionsStore: ObservableObject {
         let title = displayTitle(snapshot.title)
         let model = displayModel(snapshot.model)
         let summary = status == .working
-            ? "Recent Codex activity detected"
+            ? "Codex has an unfinished active turn"
             : "No active Codex turn"
 
         return AgentSession(
@@ -758,7 +775,7 @@ final class AgentSessionsStore: ObservableObject {
                 AgentSessionEvent(
                     kind: .terminal,
                     title: "Local metadata",
-                    detail: status == .working ? "Recent activity" : "Indexed thread"
+                    detail: status == .working ? "Active turn marker" : "Indexed thread"
                 ),
                 AgentSessionEvent(
                     kind: .file,

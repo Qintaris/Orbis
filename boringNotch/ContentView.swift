@@ -33,6 +33,7 @@ struct ContentView: View {
     @State private var horizontalMediaGestureTriggered = false
     @State private var horizontalMediaGestureFeedback: CGFloat = .zero
     @State private var isHoveringMusicArea = false
+    @State private var isAgentQuickTaskComposerVisible = false
 
     @State private var haptics: Bool = false
 
@@ -231,6 +232,12 @@ struct ContentView: View {
                     .onChange(of: agentSessions.selectedSessionID) { _, _ in
                         updateAgentSessionNotchSize()
                     }
+                    .onChange(of: agentSessions.activeCount) { _, _ in
+                        updateAgentSessionNotchSize(allowShrink: !isHovering)
+                    }
+                    .onChange(of: isAgentQuickTaskComposerVisible) { _, _ in
+                        updateAgentSessionNotchSize()
+                    }
                     .onChange(of: agentSessions.latestAttentionSessionID) { _, sessionID in
                         presentAgentSession(sessionID)
                     }
@@ -246,6 +253,7 @@ struct ContentView: View {
                         // explicit session click.
                         if previousView == .agents && currentView != .agents {
                             agentSessions.selectedSessionID = nil
+                            isAgentQuickTaskComposerVisible = false
                         }
                         updateAgentSessionNotchSize()
                     }
@@ -467,7 +475,10 @@ struct ContentView: View {
                     case .shelf:
                         ShelfView()
                     case .agents:
-                        AgentSessionsView(store: agentSessions)
+                        AgentSessionsView(
+                            store: agentSessions,
+                            isCreatingQuickTask: $isAgentQuickTaskComposerVisible
+                        )
                     }
                 }
                 .transition(
@@ -622,23 +633,60 @@ struct ContentView: View {
     @discardableResult
     private func doOpen() -> Bool {
         var didOpen = false
+        let targetSize = preferredOpenNotchSize()
         withAnimation(animationSpring) {
 			didOpen = vm.open()
+            if didOpen {
+                // Apply the final size in the same render transaction as the
+                // state change, avoiding a visible 190 pt intermediate frame.
+                vm.notchSize = targetSize
+            }
         }
         return didOpen
     }
 
-    private func updateAgentSessionNotchSize() {
+    private func updateAgentSessionNotchSize(allowShrink: Bool = true) {
         guard vm.notchState == .open else { return }
 
-        let hasSelectedAgentSession = coordinator.currentView == .agents
-            && agentSessions.selectedSessionID != nil
-        let targetSize = hasSelectedAgentSession ? expandedOpenNotchSize : openNotchSize
+        let targetSize = preferredOpenNotchSize()
 
         guard vm.notchSize != targetSize else { return }
+        guard allowShrink || targetSize.height >= vm.notchSize.height else { return }
         withAnimation(.easeInOut(duration: 0.20)) {
             vm.notchSize = targetSize
         }
+    }
+
+    private func preferredOpenNotchSize() -> CGSize {
+        if coordinator.currentView == .agents {
+            // The compact 190 pt layout comfortably holds two rows. Grow by
+            // one row stride for each additional active task so all current
+            // work remains visible without making recent history dictate the
+            // notch height.
+            let additionalRows = max(0, agentSessions.activeCount - 2)
+            var preferredHeight = openNotchSize.height + CGFloat(additionalRows) * 44
+            if let selectedSessionID = agentSessions.selectedSessionID {
+                preferredHeight += expandedOpenNotchSize.height - openNotchSize.height
+                let actionCount = agentSessions.actions(for: selectedSessionID).count
+                preferredHeight += min(CGFloat(actionCount) * 42, 168)
+            }
+            if isAgentQuickTaskComposerVisible {
+                preferredHeight += 38
+            }
+
+            let screen = vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            let maximumHeight = max(
+                openNotchSize.height,
+                (screen?.visibleFrame.height ?? expandedOpenNotchSize.height) - 48
+            )
+            return CGSize(
+                width: openNotchSize.width,
+                height: min(preferredHeight, maximumHeight)
+            )
+        }
+        return openNotchSize
     }
 
     private func presentAgentSession(_ sessionID: String?) {

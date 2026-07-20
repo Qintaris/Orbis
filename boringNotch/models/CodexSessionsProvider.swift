@@ -58,7 +58,9 @@ enum CodexSessionOrigin: Sendable {
 }
 
 struct CodexSessionsProvider: Sendable {
-    private static let activityWindow: TimeInterval = 20
+    private static let activeWriteWindow: TimeInterval = 90
+    private static let lifecycleScanChunkBytes = 8 * 1_024 * 1_024
+    private static let maximumLifecycleLineBytes = 2 * 1_024 * 1_024
     private static let databaseNamePattern = #"^state(?:_\d+)?\.sqlite$"#
 
     let bookmarkData: Data
@@ -80,7 +82,6 @@ struct CodexSessionsProvider: Sendable {
         let sessionsRoot = codexHome
             .appendingPathComponent("sessions", isDirectory: true)
             .standardizedFileURL
-        let now = Date()
 
         return records.map { record in
             CodexThreadSnapshot(
@@ -90,10 +91,9 @@ struct CodexSessionsProvider: Sendable {
                 model: record.model,
                 origin: record.origin,
                 updatedAtMilliseconds: record.updatedAtMilliseconds,
-                isActive: isRecentlyActive(
+                isActive: hasUnfinishedTask(
                     rolloutPath: record.rolloutPath,
-                    sessionsRoot: sessionsRoot,
-                    now: now
+                    sessionsRoot: sessionsRoot
                 )
             )
         }
@@ -316,25 +316,75 @@ struct CodexSessionsProvider: Sendable {
         return .codex
     }
 
-    private func isRecentlyActive(rolloutPath: String, sessionsRoot: URL, now: Date) -> Bool {
-        let rolloutURL = URL(fileURLWithPath: rolloutPath).standardizedFileURL
-        let sessionsPath = sessionsRoot.path.hasSuffix("/")
-            ? sessionsRoot.path
-            : sessionsRoot.path + "/"
+    private func hasUnfinishedTask(rolloutPath: String, sessionsRoot: URL) -> Bool {
+        let rolloutURL = URL(fileURLWithPath: rolloutPath).resolvingSymlinksInPath()
+        let resolvedSessionsRoot = sessionsRoot.resolvingSymlinksInPath()
+        let sessionsPath = resolvedSessionsRoot.path.hasSuffix("/")
+            ? resolvedSessionsRoot.path
+            : resolvedSessionsRoot.path + "/"
 
         guard rolloutURL.path.hasPrefix(sessionsPath) else {
             return false
         }
 
-        guard
-            let attributes = try? FileManager.default.attributesOfItem(atPath: rolloutURL.path),
-            let modifiedAt = attributes[.modificationDate] as? Date
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: rolloutURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let modifiedAt = attributes[.modificationDate] as? Date,
+              Date().timeIntervalSince(modifiedAt) >= -5,
+              Date().timeIntervalSince(modifiedAt) <= Self.activeWriteWindow,
+              let handle = try? FileHandle(forReadingFrom: rolloutURL)
         else {
             return false
         }
+        defer { try? handle.close() }
 
-        let age = now.timeIntervalSince(modifiedAt)
-        return age >= -5 && age <= Self.activityWindow
+        guard let fileEndOffset = try? handle.seekToEnd() else { return false }
+        var chunkEndOffset = fileEndOffset
+        do {
+            while chunkEndOffset > 0 {
+                let scanByteCount = min(UInt64(Self.lifecycleScanChunkBytes), chunkEndOffset)
+                let chunkStartOffset = chunkEndOffset - scanByteCount
+                try handle.seek(toOffset: chunkStartOffset)
+                guard var data = try handle.read(upToCount: Int(scanByteCount)), !data.isEmpty else {
+                    return false
+                }
+
+                // Chunks overlap by the maximum accepted line size so a marker
+                // split across a boundary is parsed by the preceding chunk.
+                if chunkStartOffset > 0 {
+                    guard let newline = data.firstIndex(of: 0x0A) else { return false }
+                    data.removeSubrange(data.startIndex ... newline)
+                }
+
+                for line in data.split(separator: 0x0A, omittingEmptySubsequences: true).reversed() {
+                    guard line.count <= Self.maximumLifecycleLineBytes,
+                          let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                          object["type"] as? String == "event_msg",
+                          let payload = object["payload"] as? [String: Any],
+                          let eventType = payload["type"] as? String
+                    else { continue }
+
+                    switch eventType {
+                    case "task_started":
+                        return true
+                    case "task_complete", "task_cancelled", "task_aborted":
+                        return false
+                    default:
+                        continue
+                    }
+                }
+
+                guard chunkStartOffset > 0 else { break }
+                chunkEndOffset = min(
+                    fileEndOffset,
+                    chunkStartOffset + UInt64(Self.maximumLifecycleLineBytes)
+                )
+            }
+        } catch {
+            return false
+        }
+
+        return false
     }
 
 }

@@ -11,11 +11,12 @@ import SwiftUI
 @MainActor
 struct AgentSessionsView: View {
     @ObservedObject private var store: AgentSessionsStore
-    @State private var isCreatingQuickTask = false
+    @Binding private var isCreatingQuickTask: Bool
     @State private var quickTaskDraft = ""
 
-    init(store: AgentSessionsStore) {
+    init(store: AgentSessionsStore, isCreatingQuickTask: Binding<Bool>) {
         self.store = store
+        _isCreatingQuickTask = isCreatingQuickTask
     }
 
     var body: some View {
@@ -117,7 +118,7 @@ struct AgentSessionsView: View {
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(.cyan)
 
-                Text("Choose ~/.codex to index local session metadata. Live chat and approvals use Codex’s official local app-server; Orbis never edits Codex files directly.")
+                Text("Choose ~/.codex to read session metadata and task lifecycle markers. Prompt and response text is not indexed. Live chat and approvals use Codex’s official local app-server; Orbis never edits Codex files directly.")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
