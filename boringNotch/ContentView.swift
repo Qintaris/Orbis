@@ -116,10 +116,14 @@ struct ContentView: View {
 
     private var displayClosedNotchHeight: CGFloat { isNotchHeightZero ? 10 : vm.effectiveClosedNotchHeight }
 
+    private var isPointerOverNotch: Bool {
+        isHovering || vm.isMouseHovering()
+    }
+
     private var showsAgentCompletion: Bool {
         vm.notchState == .closed
             && !vm.hideOnClosed
-            && !isHovering
+            && !isPointerOverNotch
             && !agentSessions.hasActiveSessions
             && agentSessions.latestCompletedSession != nil
     }
@@ -214,7 +218,7 @@ struct ContentView: View {
                         }
                     }
                     .onChange(of: vm.notchState) { _, newState in
-                        if newState == .closed && isHovering {
+                        if newState == .closed && isHovering && !vm.isMouseHovering() {
                             withAnimation {
                                 isHovering = false
                             }
