@@ -350,24 +350,43 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     // MARK: - Kickbacks
 
     @objc func currentKickbacksCreative(with reply: @escaping (Data?, String?) -> Void) {
-        let kickbacksDirectory = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".vibe-ads", isDirectory: true)
-        let enabledURL = kickbacksDirectory.appendingPathComponent("codex.enabled")
-        let creativeURL = kickbacksDirectory.appendingPathComponent("cli-ad.json")
+        let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+        let kickbacksDirectories = [".kickbacks", ".vibe-ads"].map {
+            homeDirectory.appendingPathComponent($0, isDirectory: true)
+        }
+        let enabledDirectories = kickbacksDirectories.filter {
+            FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent("codex.enabled").path
+            )
+        }
 
-        guard FileManager.default.fileExists(atPath: enabledURL.path) else {
+        guard !enabledDirectories.isEmpty else {
             reply(nil, "Kickbacks is not enabled for Codex.")
             return
         }
 
+        for kickbacksDirectory in enabledDirectories {
+            let creativeURL = kickbacksDirectory.appendingPathComponent("cli-ad.json")
+
+            guard let sanitized = sanitizedKickbacksCreative(at: creativeURL) else {
+                continue
+            }
+
+            reply(sanitized, nil)
+            return
+        }
+
+        reply(nil, "Kickbacks has no current public creative for Orbis.")
+    }
+
+    private func sanitizedKickbacksCreative(at creativeURL: URL) -> Data? {
         do {
             let values = try creativeURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true,
                   let fileSize = values.fileSize,
                   fileSize <= 64 * 1_024
             else {
-                reply(nil, "Kickbacks creative is unavailable.")
-                return
+                return nil
             }
 
             let data = try Data(contentsOf: creativeURL, options: .mappedIfSafe)
@@ -375,8 +394,7 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                   let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let rawText = source["adText"] as? String
             else {
-                reply(nil, "Kickbacks has no readable creative.")
-                return
+                return nil
             }
 
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -389,8 +407,7 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                   clickURL.scheme == "https",
                   clickURL.host != nil
             else {
-                reply(nil, "Kickbacks returned an invalid creative.")
-                return
+                return nil
             }
 
             let sanitized: [String: Any] = [
@@ -399,9 +416,9 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                 "ts": timestamp
             ]
 
-            reply(try JSONSerialization.data(withJSONObject: sanitized), nil)
+            return try JSONSerialization.data(withJSONObject: sanitized)
         } catch {
-            reply(nil, "Kickbacks creative is unavailable.")
+            return nil
         }
     }
 
