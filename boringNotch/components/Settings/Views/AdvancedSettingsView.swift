@@ -17,8 +17,8 @@ struct Advanced: View {
     
     @State private var customAccentColor: Color = .accentColor
     @State private var selectedPresetColor: PresetAccentColor? = nil
-    let icons: [String] = ["logo2"]
-    @State private var selectedIcon: String = "logo2"
+    let icons: [String] = ["OrbisLogo"]
+    @State private var selectedIcon: String = "OrbisLogo"
     
     // macOS accent colors
     enum PresetAccentColor: String, CaseIterable, Identifiable {

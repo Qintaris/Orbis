@@ -19,27 +19,42 @@ struct AgentSessionsView: View {
         VStack(alignment: .leading, spacing: 8) {
             header
 
-            if store.isShowingAll {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 6) {
-                        ForEach(store.sessions) { session in
-                            AgentSessionRow(session: session) {
-                                store.showDetails(for: session.id)
+            sourceNotice
+
+            if store.sessions.isEmpty {
+                emptyState
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 6) {
+                            if !store.activeSessions.isEmpty {
+                                AgentSessionSectionLabel(title: "Recent activity", tint: .cyan)
+                            }
+
+                            ForEach(store.activeSessions) { session in
+                                sessionRow(session)
+                            }
+
+                            let idleSessions = store.sessions.filter { !$0.status.isActive }
+                            if !idleSessions.isEmpty {
+                                AgentSessionSectionLabel(title: "Recent sessions", tint: .secondary)
+                            }
+
+                            ForEach(idleSessions) { session in
+                                sessionRow(session)
+                            }
+                        }
+                    }
+                    .onChange(of: store.selectedSessionID) { _, sessionID in
+                        guard let sessionID else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(detailTargetID(for: sessionID), anchor: .bottom)
                             }
                         }
                     }
                 }
                 .frame(maxHeight: .infinity)
-            } else if let selectedSession = store.selectedSession {
-                ScrollView(.vertical, showsIndicators: false) {
-                    AgentSessionDetailView(session: selectedSession, store: store)
-                }
-                    .frame(maxHeight: .infinity, alignment: .top)
-            } else {
-                Text("Select a session to inspect its latest activity.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .padding(.horizontal, 4)
@@ -47,51 +62,198 @@ struct AgentSessionsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    @ViewBuilder
+    private func sessionRow(_ session: AgentSession) -> some View {
+        AgentSessionRow(
+            session: session,
+            isSelected: store.selectedSessionID == session.id
+        ) {
+            store.showDetails(for: session.id)
+        }
+
+        if store.selectedSessionID == session.id {
+            AgentSessionDetailView(session: session)
+                .id(detailTargetID(for: session.id))
+        }
+    }
+
+    private func detailTargetID(for sessionID: String) -> String {
+        "session-detail-\(sessionID)"
+    }
+
+    private struct AgentSessionSectionLabel: View {
+        let title: String
+        let tint: Color
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .foregroundStyle(tint)
+                    .tracking(0.5)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 1)
+            }
+            .padding(.top, 2)
+            .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    @ViewBuilder
+    private var sourceNotice: some View {
+        switch store.sourceState {
+        case .needsPermission:
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Connect Codex", systemImage: "lock.shield")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.cyan)
+
+                Text("Choose ~/.codex to read local session metadata, including short thread titles. Only local metadata is read; rollout contents and Codex data are never edited.")
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Choose Codex folder") {
+                    store.requestCodexAccess()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(.cyan)
+            }
+            .padding(9)
+            .background(.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+
+        case .loading where store.sessions.isEmpty:
+            HStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Reading Codex sessions…")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+
+        case .unavailable:
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Codex unavailable", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.orange)
+
+                if let sourceMessage = store.sourceMessage {
+                    Text(sourceMessage)
+                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 6) {
+                    Button("Retry") {
+                        store.refreshNow()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Choose folder") {
+                        store.requestCodexAccess()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+            }
+            .padding(9)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+
+        case .loading, .live:
+            EmptyView()
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Image(systemName: store.sourceState == .live ? "tray" : "clock.arrow.circlepath")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Text(store.sourceState == .live ? "No recent Codex sessions" : "Waiting for Codex access")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.86))
+
+            Text(store.sourceState == .live
+                ? "Non-archived sessions will appear here as Codex updates them."
+                : "The list will populate after the local Codex folder is authorized.")
+                .font(.system(size: 9, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, 8)
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "square.stack.3d.up.fill")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.cyan)
+                .frame(width: 20, height: 20)
+                .accessibilityLabel("Agent sessions")
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Agent sessions")
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
-                Text("\(store.sessions.count) connected · \(store.activeCount) active")
+                Text("\(store.activeCount) recent · \(store.sessions.count) shown")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
             }
 
             Spacer(minLength: 4)
 
-            if !store.isShowingAll {
-                Button {
-                    store.showAllSessions()
-                } label: {
-                    Label("All sessions", systemImage: "rectangle.3.group")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Show all agent sessions")
-            } else {
-                Text(store.hasActiveSessions ? "Live" : "Idle")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(store.hasActiveSessions ? .green : .secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(
-                        (store.hasActiveSessions ? Color.green : Color.white).opacity(0.12),
-                        in: Capsule()
-                    )
+            sourcePill
+        }
+    }
+
+    @ViewBuilder
+    private var sourcePill: some View {
+        switch store.sourceState {
+        case .live:
+            Text(store.hasActiveSessions ? "Recent" : "Idle")
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(store.hasActiveSessions ? .green : .secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    (store.hasActiveSessions ? Color.green : Color.white).opacity(0.12),
+                    in: Capsule()
+                )
+        case .loading:
+            ProgressView()
+                .controlSize(.small)
+        case .needsPermission:
+            Button("Connect") {
+                store.requestCodexAccess()
             }
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(.cyan)
+        case .unavailable:
+            Button("Retry") {
+                store.refreshNow()
+            }
+            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
     }
 }
 
 struct AgentSessionRow: View {
     let session: AgentSession
+    let isSelected: Bool
     let onOpen: () -> Void
 
     var body: some View {
@@ -136,52 +298,29 @@ struct AgentSessionRow: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            .background(
+                (isSelected ? session.status.color : Color.white).opacity(isSelected ? 0.12 : 0.055),
+                in: RoundedRectangle(cornerRadius: 10)
+            )
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                    .stroke(
+                        isSelected ? session.status.color.opacity(0.5) : Color.white.opacity(0.07),
+                        lineWidth: 1
+                    )
             }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(session.workspace), \(session.status.label)")
-        .accessibilityHint("Open session details")
+        .accessibilityHint("Show or hide session details")
     }
 }
 
-@MainActor
 struct AgentSessionDetailView: View {
     let session: AgentSession
-    @ObservedObject var store: AgentSessionsStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Button {
-                    store.showAllSessions()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .bold))
-                        .frame(width: 25, height: 25)
-                        .background(Color.white.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Back to all sessions")
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(session.workspace)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text(session.title)
-                        .font(.system(size: 9, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-                AgentStatusPill(status: session.status)
-            }
-
             HStack(spacing: 5) {
                 AgentTag(label: session.agent, tint: session.agentColor)
                 AgentTag(label: session.model, tint: .secondary)
@@ -194,131 +333,11 @@ struct AgentSessionDetailView: View {
                 .foregroundStyle(.white.opacity(0.88))
                 .lineLimit(1)
 
-            if let permissionRequest = session.permissionRequest {
-                AgentPermissionCard(
-                    request: permissionRequest,
-                    onDeny: { store.denyPermission(for: session.id) },
-                    onAllowOnce: { store.allowPermission(for: session.id) },
-                    onBypass: { store.bypassPermission(for: session.id) }
-                )
-            } else if let questionRequest = session.questionRequest {
-                AgentQuestionCard(agent: session.agent, question: questionRequest) { option in
-                    store.answerQuestion(for: session.id, option: option)
-                }
-            } else {
-                AgentEventTimeline(events: session.events)
-            }
+            AgentEventTimeline(events: session.events)
         }
-    }
-}
-
-struct AgentPermissionCard: View {
-    let request: AgentPermissionRequest
-    let onDeny: () -> Void
-    let onAllowOnce: () -> Void
-    let onBypass: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Label("Permission request", systemImage: "lock.open")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.orange)
-
-                Spacer(minLength: 4)
-
-                Text("+\(request.additions)  -\(request.removals)")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(request.file)
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.8))
-                .lineLimit(1)
-
-            Text(request.summary)
-                .font(.system(size: 9, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            HStack(spacing: 6) {
-                Button("Deny", action: onDeny)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.red)
-
-                Spacer(minLength: 0)
-
-                Button("Allow Once", action: onAllowOnce)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.green)
-
-                Button("Bypass", action: onBypass)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(.orange)
-            }
-        }
-        .padding(9)
-        .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(.orange.opacity(0.25), lineWidth: 1)
-        }
-    }
-}
-
-struct AgentQuestionCard: View {
-    let agent: String
-    let question: AgentQuestionRequest
-    let onAnswer: (AgentQuestionOption) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("\(agent) needs your input", systemImage: "questionmark.circle")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.pink)
-
-            Text(question.prompt)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-
-            ForEach(question.options) { option in
-                Button {
-                    onAnswer(option)
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "circle")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.pink)
-
-                        Text(option.title)
-                            .font(.system(size: 9, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-
-                        Text("/  \(option.detail)")
-                            .font(.system(size: 9, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(9)
-        .background(.pink.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(.pink.opacity(0.22), lineWidth: 1)
-        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(session.status.color.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

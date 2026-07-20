@@ -12,8 +12,8 @@ struct Appearance: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @Default(.sliderColor) var sliderColor
 
-    let icons: [String] = ["logo2"]
-    @State private var selectedIcon: String = "logo2"
+    let icons: [String] = ["OrbisLogo"]
+    @State private var selectedIcon: String = "OrbisLogo"
 
     private var realtimeAudioWaveformSupported: Bool {
         if #available(macOS 14.2, *) {

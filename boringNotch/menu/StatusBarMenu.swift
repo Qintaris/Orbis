@@ -11,7 +11,8 @@ class BoringStatusMenu: NSMenu {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "BoringNotch")
+            button.image = NSImage(named: "OrbisLogo")
+                ?? NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Orbis")
             button.action = #selector(showMenu)
         }
         

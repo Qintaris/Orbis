@@ -6,6 +6,7 @@
 //
 
 import AVFoundation
+import AppKit
 import Combine
 import Defaults
 import KeyboardShortcuts
@@ -33,7 +34,7 @@ struct DynamicNotchApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("boring.notch", systemImage: "sparkle", isInserted: $showMenuBarIcon) {
+        MenuBarExtra("Orbis", image: "OrbisLogo", isInserted: $showMenuBarIcon) {
             Button("Settings") {
                 DispatchQueue.main.async {
                     SettingsWindowController.shared.showWindow()
@@ -42,7 +43,7 @@ struct DynamicNotchApp: App {
             .keyboardShortcut(KeyEquivalent(","), modifiers: .command)
             CheckForUpdatesView(updater: updaterController.updater)
             Divider()
-            Button("Restart Boring Notch") {
+            Button("Restart Orbis") {
                 ApplicationRelauncher.restart()
             }
             Button("Quit", role: .destructive) {
@@ -80,6 +81,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
+    private var notchWindowSizeObserver: Any?
     private var isScreenLocked: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
@@ -101,6 +103,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let observer = screenUnlockedObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenUnlockedObserver = nil
+        }
+        if let observer = notchWindowSizeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            notchWindowSizeObserver = nil
         }
         MusicManager.shared.destroy()
         cleanupDragDetectors()
@@ -311,7 +317,57 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.alphaValue = 1
     }
 
+    @MainActor
+    private func resizeWindow(for viewModel: BoringViewModel) {
+        let matchingWindow: NSWindow?
+        if let uuid = viewModels.first(where: { $0.value === viewModel })?.key {
+            matchingWindow = windows[uuid]
+        } else if vm === viewModel {
+            matchingWindow = window
+        } else {
+            matchingWindow = nil
+        }
+
+        guard let matchingWindow else { return }
+
+        let screen = matchingWindow.screen
+            ?? viewModel.screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
+            ?? NSScreen.main
+        guard let screen else { return }
+
+        let targetHeight = viewModel.notchState == .open
+            ? viewModel.notchSize.height + shadowPadding
+            : windowSize.height
+        let targetSize = CGSize(width: windowSize.width, height: targetHeight)
+
+        guard abs(matchingWindow.frame.width - targetSize.width) > 0.5
+            || abs(matchingWindow.frame.height - targetSize.height) > 0.5 else {
+            return
+        }
+
+        let targetFrame = NSRect(
+            x: screen.frame.midX - targetSize.width / 2,
+            y: screen.frame.maxY - targetSize.height,
+            width: targetSize.width,
+            height: targetSize.height
+        )
+        matchingWindow.setFrame(targetFrame, display: true, animate: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+
+        NSApp.applicationIconImage = NSImage(named: "OrbisLogo")
+
+        notchWindowSizeObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name.notchWindowSizeChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let viewModel = notification.object as? BoringViewModel else { return }
+            Task { @MainActor in
+                self?.resizeWindow(for: viewModel)
+            }
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -651,5 +707,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingWindowController?.window?.level = .floating
         onboardingWindowController?.window?.makeKeyAndOrderFront(nil)
         onboardingWindowController?.window?.orderFrontRegardless()
+    }
+}
+extension Notification.Name {
+    static let notchWindowSizeChanged = Notification.Name("NotchWindowSizeChanged")
+}
+
+extension CGRect: @retroactive Hashable {
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(origin.x)
+        hasher.combine(origin.y)
+        hasher.combine(size.width)
+        hasher.combine(size.height)
+    }
+
+    public static func == (lhs: CGRect, rhs: CGRect) -> Bool {
+        return lhs.origin == rhs.origin && lhs.size == rhs.size
     }
 }

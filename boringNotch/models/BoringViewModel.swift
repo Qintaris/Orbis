@@ -33,7 +33,12 @@ class BoringViewModel: NSObject, ObservableObject {
 
     @Published var screenUUID: String?
 
-    @Published var notchSize: CGSize = getClosedNotchSize()
+    @Published var notchSize: CGSize = getClosedNotchSize() {
+        didSet {
+            guard oldValue != notchSize else { return }
+            NotificationCenter.default.post(name: .notchWindowSizeChanged, object: self)
+        }
+    }
     @Published var closedNotchSize: CGSize = getClosedNotchSize()
     
     let webcamManager = WebcamManager.shared
@@ -212,22 +217,16 @@ class BoringViewModel: NSObject, ObservableObject {
         if SharingStateManager.shared.preventNotchClose {
             return
         }
+        self.notchState = .closed
         self.notchSize = getClosedNotchSize(screenUUID: self.screenUUID)
         self.closedNotchSize = self.notchSize
-        self.notchState = .closed
         self.isBatteryPopoverActive = false
         if self.coordinator.shouldShowSneakPeek(on: self.screenUUID) {
             self.coordinator.toggleSneakPeek(status: false, type: .music, targetScreenUUID: self.screenUUID)
         }
         self.edgeAutoOpenActive = false
 
-        // Set the current view to shelf if it contains files and the user enables openShelfByDefault
-        // Otherwise, if the user has not enabled openLastShelfByDefault, set the view to home
-        if Defaults[.boringShelf] && !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
-            coordinator.currentView = .shelf
-        } else if !coordinator.openLastTabByDefault {
-            coordinator.currentView = .home
-        }
+        // Keep the last selected tab when the notch closes and reopens.
     }
 
     func closeHello() {

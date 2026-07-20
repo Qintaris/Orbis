@@ -17,7 +17,7 @@ struct BoringHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack {
-                if coordinator.alwaysShowTabs || !tvm.isEmpty || agentSessions.hasActiveSessions {
+                if coordinator.alwaysShowTabs || !tvm.isEmpty || agentSessions.shouldShowAgentsTab {
                     TabSelectionView()
                 } else if vm.notchState == .open {
                     EmptyView()

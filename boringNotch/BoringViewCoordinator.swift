@@ -52,7 +52,13 @@ struct ExpandedItem {
 class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
-    @Published var currentView: NotchViews = .home
+    private static let currentViewKey = "selectedNotchTab"
+
+    @Published var currentView: NotchViews {
+        didSet {
+            UserDefaults.standard.set(currentView.rawValue, forKey: Self.currentViewKey)
+        }
+    }
     @Published var helloAnimationRunning: Bool = false
     private var sneakPeekDispatch: DispatchWorkItem?
     private var expandingViewDispatch: DispatchWorkItem?
@@ -103,6 +109,9 @@ class BoringViewCoordinator: ObservableObject {
     private var osdSourceCancellables: [AnyCancellable] = []
 
     private init() {
+        let storedView = UserDefaults.standard.string(forKey: Self.currentViewKey)
+        currentView = NotchViews(rawValue: storedView ?? "") ?? .home
+
         // Perform migration from name-based to UUID-based storage
         if preferredScreenUUID == nil, let legacyName = legacyPreferredScreenName {
             // Try to find screen by name and migrate to UUID

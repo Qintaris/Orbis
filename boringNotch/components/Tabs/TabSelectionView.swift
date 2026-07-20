@@ -12,12 +12,20 @@ struct TabModel: Identifiable {
     let id = UUID()
     let label: String
     let icon: String
+    let assetName: String?
     let view: NotchViews
+
+    init(label: String, icon: String, assetName: String? = nil, view: NotchViews) {
+        self.label = label
+        self.icon = icon
+        self.assetName = assetName
+        self.view = view
+    }
 }
 
 let tabs = [
-    TabModel(label: "Home", icon: "house.fill", view: .home),
-    TabModel(label: "Shelf", icon: "tray.fill", view: .shelf),
+    TabModel(label: "Music", icon: "music.note", view: .home),
+    TabModel(label: "AirDrop", icon: "tray.fill", view: .shelf),
     TabModel(label: "Agents", icon: "square.stack.3d.up.fill", view: .agents)
 ]
 
@@ -34,7 +42,12 @@ struct TabSelectionView: View {
     var body: some View {
         HStack(spacing: 0) {
             ForEach(visibleTabs) { tab in
-                    TabButton(label: tab.label, icon: tab.icon, selected: coordinator.currentView == tab.view) {
+                    TabButton(
+                        label: tab.label,
+                        icon: tab.icon,
+                        assetName: tab.assetName,
+                        selected: coordinator.currentView == tab.view
+                    ) {
                         withAnimation(.smooth) {
                             coordinator.currentView = tab.view
                         }

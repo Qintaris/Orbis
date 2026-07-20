@@ -98,8 +98,7 @@ struct ContentView: View {
             && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed
         {
 			chinWidth += (2 * max(0, displayClosedNotchHeight - 12) + 20 + 2 * liveActivityEdgeMargin + 2)
-		}
-        } else if !coordinator.expandingView.show && vm.notchState == .closed
+		} else if !coordinator.expandingView.show && vm.notchState == .closed
             && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace]
             && !vm.hideOnClosed
         {
@@ -203,6 +202,16 @@ struct ContentView: View {
                                 isHovering = false
                             }
                         }
+
+                        if newState == .open {
+                            updateAgentSessionNotchSize()
+                        }
+                    }
+                    .onChange(of: agentSessions.selectedSessionID) { _, _ in
+                        updateAgentSessionNotchSize()
+                    }
+                    .onChange(of: coordinator.currentView) { _, _ in
+                        updateAgentSessionNotchSize()
                     }
                     .onChange(of: vm.isBatteryPopoverActive) {
                         if !vm.isBatteryPopoverActive && !isHovering && vm.notchState == .open && !SharingStateManager.shared.preventNotchClose {
@@ -240,7 +249,7 @@ struct ContentView: View {
             }
         }
         .padding(.bottom, 8)
-        .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
+        .frame(maxWidth: windowSize.width, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(.all)
         .compositingGroup()
         .scaleEffect(
@@ -568,6 +577,19 @@ struct ContentView: View {
 			didOpen = vm.open()
         }
         return didOpen
+    }
+
+    private func updateAgentSessionNotchSize() {
+        guard vm.notchState == .open else { return }
+
+        let hasSelectedAgentSession = coordinator.currentView == .agents
+            && agentSessions.selectedSessionID != nil
+        let targetSize = hasSelectedAgentSession ? expandedOpenNotchSize : openNotchSize
+
+        guard vm.notchSize != targetSize else { return }
+        withAnimation(animationSpring) {
+            vm.notchSize = targetSize
+        }
     }
 
     // MARK: - Hover Management
