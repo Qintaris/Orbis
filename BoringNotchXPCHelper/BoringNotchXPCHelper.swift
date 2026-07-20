@@ -381,6 +381,9 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.count <= 240,
+                  let timestamp = source["ts"] as? NSNumber,
+                  Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue >= -60_000,
+                  Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue <= 10 * 60 * 1_000,
                   let rawClickURL = source["clickUrl"] as? String,
                   let clickURL = URL(string: rawClickURL),
                   clickURL.scheme == "https",
@@ -390,13 +393,11 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                 return
             }
 
-            var sanitized: [String: Any] = [
+            let sanitized: [String: Any] = [
                 "adText": text,
-                "clickUrl": clickURL.absoluteString
+                "clickUrl": clickURL.absoluteString,
+                "ts": timestamp
             ]
-            if let timestamp = source["ts"] as? NSNumber {
-                sanitized["ts"] = timestamp
-            }
 
             reply(try JSONSerialization.data(withJSONObject: sanitized), nil)
         } catch {
