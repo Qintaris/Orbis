@@ -59,7 +59,7 @@ final class BNLunarBrightnessEvent: NSObject, NSSecureCoding {
     func stopLunarEventStream()
     /// Write Lunar's hideOSD preference (disable/enable Lunar's OSD when we replace it).
     func setLunarOSDHidden(_ hide: Bool, with reply: @escaping (Bool) -> Void)
-    // Read the sanitized creative published by the installed Kickbacks extension.
+    // Read Kickbacks' sanitized display-only last-served creative.
     func currentKickbacksCreative(with reply: @escaping (Data?, String?) -> Void)
     // Codex app-server bridge. The helper is intentionally the only process
     // allowed to launch Codex; callers can exchange JSON-RPC payloads only.

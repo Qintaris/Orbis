@@ -9,6 +9,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 import IOKit
+import SQLite3
 
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
@@ -360,6 +361,13 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         let homeDirectory = FileManager.default.homeDirectoryForCurrentUser
         let currentDirectory = homeDirectory.appendingPathComponent(".kickbacks", isDirectory: true)
 
+        if kickbacksIsEnabled(in: currentDirectory),
+           let data = kickbacksVSCodeCreative(homeDirectory: homeDirectory)
+        {
+            reply(data, nil)
+            return
+        }
+
         switch kickbacksCreative(in: currentDirectory) {
         case .creative(let data):
             reply(data, nil)
@@ -380,6 +388,103 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         case .notEnabled:
             reply(nil, "Kickbacks is not enabled for Codex.")
         }
+    }
+
+    private func kickbacksIsEnabled(in directoryURL: URL) -> Bool {
+        var directoryMetadata = stat()
+        guard directoryURL.path.withCString({ lstat($0, &directoryMetadata) }) == 0,
+              directoryMetadata.st_mode & S_IFMT == S_IFDIR
+        else {
+            return false
+        }
+
+        let directoryDescriptor = directoryURL.path.withCString {
+            Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard directoryDescriptor >= 0 else { return false }
+        defer { Darwin.close(directoryDescriptor) }
+
+        var enabledMetadata = stat()
+        return "codex.enabled".withCString {
+            fstatat(directoryDescriptor, $0, &enabledMetadata, AT_SYMLINK_NOFOLLOW)
+        } == 0 && (enabledMetadata.st_mode & S_IFMT) == S_IFREG
+    }
+
+    private func kickbacksVSCodeCreative(homeDirectory: URL) -> Data? {
+        let databaseURL = homeDirectory
+            .appendingPathComponent("Library/Application Support/Code/User/globalStorage", isDirectory: true)
+            .appendingPathComponent("state.vscdb", isDirectory: false)
+
+        var metadata = stat()
+        guard databaseURL.path.withCString({ lstat($0, &metadata) }) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG
+        else {
+            return nil
+        }
+
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        let openResult = databaseURL.path.withCString {
+            sqlite3_open_v2($0, &database, flags, nil)
+        }
+        guard openResult == SQLITE_OK, let database else {
+            if database != nil { sqlite3_close(database) }
+            return nil
+        }
+        defer { sqlite3_close(database) }
+
+        sqlite3_busy_timeout(database, 150)
+        sqlite3_limit(database, SQLITE_LIMIT_LENGTH, 1 * 1_024 * 1_024)
+
+        let query = """
+        SELECT json_extract(value, '$."kickbacks.lastServedAd"')
+        FROM ItemTable
+        WHERE key = ?
+          AND json_extract(value, '$."kickbacks.debug.on"') = 1
+          AND EXISTS (
+              SELECT 1
+              FROM ItemTable
+              WHERE key = 'secret://{"extensionId":"kickbacksai.kickbacks-ai","key":"kickbacks.access"}'
+          )
+        LIMIT 1;
+        """
+        var statement: OpaquePointer?
+        guard query.withCString({ sqlite3_prepare_v2(database, $0, -1, &statement, nil) }) == SQLITE_OK,
+              let statement
+        else {
+            return nil
+        }
+        defer { sqlite3_finalize(statement) }
+
+        let extensionStateKey = "Kickbacksai.kickbacks-ai"
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard extensionStateKey.withCString({
+            sqlite3_bind_text(statement, 1, $0, -1, sqliteTransient)
+        }) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW
+        else {
+            return nil
+        }
+
+        let byteCount = Int(sqlite3_column_bytes(statement, 0))
+        guard byteCount > 0,
+              byteCount <= 1 * 1_024 * 1_024,
+              let bytes = sqlite3_column_blob(statement, 0)
+        else {
+            return nil
+        }
+
+        let adData = Data(bytes: bytes, count: byteCount)
+        guard let lastServedAd = try? JSONSerialization.jsonObject(with: adData) as? [String: Any]
+        else {
+            return nil
+        }
+
+        return sanitizedKickbacksCreative(
+            from: lastServedAd,
+            timestampKey: "savedAt",
+            maximumAgeMilliseconds: 48 * 60 * 60 * 1_000
+        )
     }
 
     private func kickbacksCreative(in directoryURL: URL) -> KickbacksCreativeReadResult {
@@ -467,17 +572,32 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
     private func sanitizedKickbacksCreative(from data: Data) -> Data? {
         do {
-            guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let rawText = source["adText"] as? String
-            else {
+            guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return nil
             }
+            return sanitizedKickbacksCreative(
+                from: source,
+                timestampKey: "ts",
+                maximumAgeMilliseconds: 10 * 60 * 1_000
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    private func sanitizedKickbacksCreative(
+        from source: [String: Any],
+        timestampKey: String,
+        maximumAgeMilliseconds: Double
+    ) -> Data? {
+        do {
+            guard let rawText = source["adText"] as? String else { return nil }
 
             let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty,
                   text.count <= 240,
                   text.utf8.count <= 1_024,
-                  let timestamp = source["ts"] as? NSNumber,
+                  let timestamp = source[timestampKey] as? NSNumber,
                   CFGetTypeID(timestamp) != CFBooleanGetTypeID(),
                   timestamp.doubleValue.isFinite,
                   timestamp.doubleValue.rounded() == timestamp.doubleValue
@@ -487,7 +607,7 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
             let ageMilliseconds = Date().timeIntervalSince1970 * 1_000 - timestamp.doubleValue
             guard ageMilliseconds >= -60_000,
-                  ageMilliseconds <= 10 * 60 * 1_000,
+                  ageMilliseconds <= maximumAgeMilliseconds,
                   let rawClickURL = source["clickUrl"] as? String,
                   rawClickURL.utf8.count <= 2_048,
                   let components = URLComponents(string: rawClickURL),

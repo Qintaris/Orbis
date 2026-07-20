@@ -2,8 +2,8 @@
 //  KickbacksIntegration.swift
 //  boringNotch
 //
-//  Reads only the sanitized creative published by the user's installed
-//  Kickbacks extension. Authentication and telemetry remain owned by Kickbacks.
+//  Reads only Kickbacks' sanitized display-only last-served creative.
+//  Authentication, impression accounting, and telemetry remain owned by Kickbacks.
 //
 
 import Foundation
