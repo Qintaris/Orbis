@@ -114,6 +114,7 @@ struct AgentSessionEvent: Identifiable {
 
 struct AgentSession: Identifiable {
     let id: String
+    let cwd: String
     let workspace: String
     let title: String
     let agent: String
@@ -155,12 +156,27 @@ final class AgentSessionsStore: ObservableObject {
     @Published private(set) var sourceState: CodexSessionsSourceState
     @Published private(set) var sourceMessage: String?
     @Published var selectedSessionID: String?
+    @Published private(set) var controlState: CodexControlConnectionState = .disconnected
+    @Published private(set) var transcripts: [String: [CodexLiveMessage]] = [:]
+    @Published private(set) var pendingActions: [CodexPendingAction] = []
+    @Published private(set) var resolvingActionIDs = Set<String>()
+    @Published private(set) var interactionErrors: [String: String] = [:]
+    @Published private(set) var latestCompletedSessionID: String?
+    @Published private(set) var latestAttentionSessionID: String?
 
     private var refreshTask: Task<Void, Never>?
     private var isRefreshing = false
+    private var cancellables = Set<AnyCancellable>()
+    private var managedActiveTurnIDs: [String: String] = [:]
+    private var orbisThreadIDs = Set<String>()
+    private var runtimeStatuses: [String: CodexThreadRuntimeStatus] = [:]
+    private var recentCompletions: [String: Date] = [:]
+    private var confirmedCompletedThreadIDs = Set<String>()
+    private let controlClient = CodexAppServerClient.shared
 
     private init() {
         sourceState = Self.codexBookmarkData == nil ? .needsPermission : .loading
+        configureLiveControls()
         if Self.codexBookmarkData != nil {
             startPolling()
         }
@@ -192,6 +208,105 @@ final class AgentSessionsStore: ObservableObject {
 
     func showDetails(for sessionID: String) {
         selectedSessionID = selectedSessionID == sessionID ? nil : sessionID
+        if selectedSessionID == sessionID {
+            interactionErrors.removeValue(forKey: sessionID)
+            controlClient.loadThread(sessionID)
+        }
+    }
+
+    func transcript(for sessionID: String) -> [CodexLiveMessage] {
+        transcripts[sessionID] ?? []
+    }
+
+    func actions(for sessionID: String) -> [CodexPendingAction] {
+        pendingActions.filter { $0.threadID == sessionID }
+    }
+
+    func isManagedByOrbis(_ sessionID: String) -> Bool {
+        managedActiveTurnIDs[sessionID] != nil
+    }
+
+    func isOwnedByOrbis(_ sessionID: String) -> Bool {
+        orbisThreadIDs.contains(sessionID)
+    }
+
+    func sendMessage(_ text: String, to sessionID: String) {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        if let session = sessions.first(where: { $0.id == sessionID }),
+           session.status.isActive,
+           !isManagedByOrbis(sessionID) {
+            interactionErrors[sessionID] = "Codex Desktop is already working on this task. Wait for it to finish before sending from Orbis."
+            return
+        }
+        interactionErrors.removeValue(forKey: sessionID)
+        transcripts[sessionID, default: []].append(
+            CodexLiveMessage(
+                id: "local-\(UUID().uuidString)",
+                role: .user,
+                text: message,
+                createdAt: Date()
+            )
+        )
+        controlClient.sendMessage(threadID: sessionID, text: message)
+    }
+
+    func startQuickTask(_ text: String) {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        let cwd = selectedSessionID
+            .flatMap { id in sessions.first(where: { $0.id == id })?.cwd }
+            ?? FileManager.default.homeDirectoryForCurrentUser.path
+        sourceMessage = nil
+        controlClient.startNewThread(cwd: cwd, text: message)
+    }
+
+    func approve(_ action: CodexPendingAction, forSession: Bool) {
+        resolvingActionIDs.insert(action.id)
+        interactionErrors.removeValue(forKey: action.threadID)
+        controlClient.answer(action, decision: forSession ? "acceptForSession" : "accept")
+    }
+
+    func decline(_ action: CodexPendingAction) {
+        resolvingActionIDs.insert(action.id)
+        interactionErrors.removeValue(forKey: action.threadID)
+        controlClient.answer(action, decision: "decline")
+    }
+
+    func answer(_ action: CodexPendingAction, questionID: String, answers: [String]) {
+        answer(action, answers: [questionID: answers])
+    }
+
+    func answer(_ action: CodexPendingAction, answers: [String: [String]]) {
+        resolvingActionIDs.insert(action.id)
+        interactionErrors.removeValue(forKey: action.threadID)
+        controlClient.answer(action, answers: answers)
+    }
+
+    func interrupt(_ sessionID: String) {
+        controlClient.interrupt(threadID: sessionID)
+    }
+
+    func cancelPermissionRequest(_ action: CodexPendingAction) {
+        resolvingActionIDs.insert(action.id)
+        controlClient.interrupt(threadID: action.threadID)
+    }
+
+    func markReviewed(_ sessionID: String) {
+        recentCompletions.removeValue(forKey: sessionID)
+        confirmedCompletedThreadIDs.remove(sessionID)
+        if latestCompletedSessionID == sessionID {
+            latestCompletedSessionID = nil
+        }
+        updateSession(sessionID) { session in
+            session.status = .idle
+            session.summary = "Ready for a new message"
+        }
+    }
+
+    func openCodex() {
+        guard let url = URL(string: "codex://") else { return }
+        NSWorkspace.shared.open(url)
     }
 
     func refreshNow() {
@@ -287,12 +402,58 @@ final class AgentSessionsStore: ObservableObject {
             }.value
 
             guard !Task.isCancelled else { return }
-            let allSessions = snapshots.map(Self.makeSession)
+            let previouslyActiveIDs = Set(
+                sessions
+                    .filter { $0.status.isActive && managedActiveTurnIDs[$0.id] == nil }
+                    .map(\.id)
+            )
+            let newlyActiveIDs = Set(
+                snapshots
+                    .filter { runtimeStatuses[$0.id]?.isActive == true || $0.isActive }
+                    .map(\.id)
+            )
+            let now = Date()
+            for completedID in previouslyActiveIDs.subtracting(newlyActiveIDs) {
+                recentCompletions[completedID] = now
+                if managedActiveTurnIDs.isEmpty {
+                    latestCompletedSessionID = completedID
+                }
+            }
+            recentCompletions = recentCompletions.filter { now.timeIntervalSince($0.value) < 90 }
+
+            let allSessions = snapshots.map { snapshot in
+                var session = Self.makeSession(from: snapshot)
+                if managedActiveTurnIDs[session.id] != nil {
+                    session.status = pendingActions.contains(where: { $0.threadID == session.id }) ? .waiting : .working
+                    session.summary = session.status == .waiting ? "Waiting for your decision" : "Codex is working from Orbis"
+                } else if confirmedCompletedThreadIDs.contains(session.id) || recentCompletions[session.id] != nil {
+                    session.status = .completed
+                    session.summary = "Task finished — ready for review"
+                } else if let runtimeStatus = runtimeStatuses[session.id] {
+                    if runtimeStatus.needsAttention {
+                        session.status = .waiting
+                        session.summary = "Waiting for your decision"
+                    } else if runtimeStatus.isActive {
+                        session.status = .working
+                        session.summary = "Codex is working on this task"
+                    } else if runtimeStatus.hasSystemError {
+                        session.status = .blocked
+                        session.summary = "Codex reported a system error"
+                    } else if snapshot.isActive {
+                        session.status = .working
+                        session.summary = "Recent Codex activity detected"
+                    } else {
+                        session.status = .idle
+                    }
+                }
+                return session
+            }
             let activeSessions = allSessions.filter { $0.status.isActive }
             let recentIdleSessions = allSessions
                 .filter { !$0.status.isActive }
                 .prefix(Self.maxRecentIdleSessions)
             sessions = activeSessions + recentIdleSessions
+            controlClient.refreshThreadStatuses()
             sourceState = .live
             sourceMessage = nil
 
@@ -322,6 +483,182 @@ final class AgentSessionsStore: ObservableObject {
         UserDefaults.standard.data(forKey: codexBookmarkKey)
     }
 
+    private func configureLiveControls() {
+        controlClient.$connectionState
+            .removeDuplicates()
+            .sink { [weak self] state in
+                self?.controlState = state
+            }
+            .store(in: &cancellables)
+
+        controlClient.onTranscriptLoaded = { [weak self] threadID, messages in
+            guard let self else { return }
+            let localMessages = self.transcripts[threadID, default: []].filter { $0.id.hasPrefix("local-") }
+            self.transcripts[threadID] = Array((messages + localMessages).suffix(12))
+        }
+        controlClient.onThreadCreated = { [weak self] threadID, cwd, message in
+            guard let self else { return }
+            let workspace = URL(fileURLWithPath: cwd).lastPathComponent
+            let session = AgentSession(
+                id: threadID,
+                cwd: cwd,
+                workspace: workspace.isEmpty ? "/" : workspace,
+                title: String(message.prefix(120)),
+                agent: "Codex",
+                model: "Default model",
+                terminal: "Orbis",
+                status: .working,
+                summary: "Starting from Orbis",
+                lastUpdate: "now",
+                events: []
+            )
+            self.sessions.removeAll { $0.id == threadID }
+            self.sessions.insert(session, at: 0)
+            self.orbisThreadIDs.insert(threadID)
+            self.managedActiveTurnIDs[threadID] = "starting"
+            self.selectedSessionID = threadID
+            self.latestAttentionSessionID = threadID
+            self.transcripts[threadID] = [
+                CodexLiveMessage(
+                    id: "local-\(UUID().uuidString)",
+                    role: .user,
+                    text: message,
+                    createdAt: Date()
+                )
+            ]
+        }
+        controlClient.onThreadStatuses = { [weak self] statuses in
+            guard let self else { return }
+            for (threadID, status) in statuses
+                where self.runtimeStatuses[threadID]?.isActive == true && !status.isActive && !status.hasSystemError
+            {
+                self.recentCompletions[threadID] = Date()
+                if self.managedActiveTurnIDs.isEmpty {
+                    self.latestCompletedSessionID = threadID
+                }
+            }
+            for (threadID, status) in statuses
+                where self.orbisThreadIDs.contains(threadID)
+                    && self.managedActiveTurnIDs[threadID] != nil
+                    && self.managedActiveTurnIDs[threadID] != "starting"
+                    && !status.isActive
+                    && !status.hasSystemError
+            {
+                self.managedActiveTurnIDs.removeValue(forKey: threadID)
+                self.recentCompletions[threadID] = Date()
+                self.confirmedCompletedThreadIDs.insert(threadID)
+                self.latestCompletedSessionID = threadID
+            }
+            self.runtimeStatuses.merge(statuses) { _, new in new }
+            for (threadID, status) in statuses {
+                self.updateSession(threadID) { session in
+                    if self.managedActiveTurnIDs[threadID] != nil { return }
+                    if self.confirmedCompletedThreadIDs.contains(threadID) || self.recentCompletions[threadID] != nil {
+                        session.status = .completed
+                        session.summary = "Task finished — ready for review"
+                    } else if status.needsAttention {
+                        session.status = .waiting
+                        session.summary = "Waiting for your decision"
+                    } else if status.isActive {
+                        session.status = .working
+                        session.summary = "Codex is working on this task"
+                    } else if status.hasSystemError {
+                        session.status = .blocked
+                        session.summary = "Codex reported a system error"
+                    }
+                }
+            }
+        }
+        controlClient.onAgentDelta = { [weak self] threadID, delta in
+            guard let self else { return }
+            let streamingID = "stream-\(threadID)"
+            if let index = self.transcripts[threadID, default: []].lastIndex(where: { $0.id == streamingID }) {
+                let previous = self.transcripts[threadID]![index]
+                self.transcripts[threadID]![index] = CodexLiveMessage(
+                    id: streamingID,
+                    role: .agent,
+                    text: previous.text + delta,
+                    createdAt: previous.createdAt
+                )
+            } else {
+                self.transcripts[threadID, default: []].append(
+                    CodexLiveMessage(id: streamingID, role: .agent, text: delta, createdAt: Date())
+                )
+            }
+        }
+        controlClient.onPendingAction = { [weak self] action in
+            guard let self else { return }
+            self.pendingActions.removeAll { $0.id == action.id }
+            self.pendingActions.append(action)
+            self.latestCompletedSessionID = nil
+            self.latestAttentionSessionID = action.threadID
+            self.updateSession(action.threadID) { session in
+                session.status = .waiting
+                session.summary = "Waiting for your decision"
+            }
+        }
+        controlClient.onPendingActionResolved = { [weak self] actionID in
+            guard let self else { return }
+            self.pendingActions.removeAll { $0.id == actionID }
+            self.resolvingActionIDs.remove(actionID)
+            if self.pendingActions.isEmpty {
+                self.latestAttentionSessionID = nil
+            }
+        }
+        controlClient.onTurnStarted = { [weak self] threadID, turnID in
+            guard let self else { return }
+            self.managedActiveTurnIDs[threadID] = turnID
+            self.recentCompletions.removeValue(forKey: threadID)
+            self.latestAttentionSessionID = threadID
+            self.updateSession(threadID) { session in
+                session.status = .working
+                session.summary = "Codex is working from Orbis"
+            }
+        }
+        controlClient.onTurnCompleted = { [weak self] threadID, succeeded in
+            guard let self else { return }
+            self.managedActiveTurnIDs.removeValue(forKey: threadID)
+            if succeeded {
+                self.confirmedCompletedThreadIDs.insert(threadID)
+            } else {
+                self.confirmedCompletedThreadIDs.remove(threadID)
+            }
+            self.pendingActions.removeAll { $0.threadID == threadID }
+            self.resolvingActionIDs = self.resolvingActionIDs.filter { actionID in
+                !actionID.hasPrefix("\(threadID)-")
+            }
+            self.latestAttentionSessionID = nil
+            if succeeded {
+                self.recentCompletions[threadID] = Date()
+                self.latestCompletedSessionID = threadID
+            } else {
+                self.recentCompletions.removeValue(forKey: threadID)
+            }
+            self.updateSession(threadID) { session in
+                session.status = succeeded ? .completed : .blocked
+                session.summary = succeeded ? "Task finished — ready for review" : "Task stopped before completion"
+            }
+        }
+        controlClient.onError = { [weak self] threadID, message in
+            guard let self else { return }
+            if let threadID {
+                self.interactionErrors[threadID] = message
+                for action in self.pendingActions where action.threadID == threadID {
+                    self.resolvingActionIDs.remove(action.id)
+                }
+            } else {
+                self.sourceMessage = message
+            }
+        }
+
+        controlClient.connect()
+    }
+
+    private func updateSession(_ sessionID: String, mutation: (inout AgentSession) -> Void) {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        mutation(&sessions[index])
+    }
+
     private static func makeSession(from snapshot: CodexThreadSnapshot) -> AgentSession {
         let status: AgentSessionStatus = snapshot.isActive ? .working : .idle
         let updatedAt = Date(timeIntervalSince1970: Double(snapshot.updatedAtMilliseconds) / 1_000)
@@ -337,6 +674,7 @@ final class AgentSessionsStore: ObservableObject {
 
         return AgentSession(
             id: snapshot.id,
+            cwd: snapshot.cwd,
             workspace: workspace,
             title: title,
             agent: "Codex",

@@ -59,24 +59,10 @@ final class BNLunarBrightnessEvent: NSObject, NSSecureCoding {
     func stopLunarEventStream()
     /// Write Lunar's hideOSD preference (disable/enable Lunar's OSD when we replace it).
     func setLunarOSDHidden(_ hide: Bool, with reply: @escaping (Bool) -> Void)
+    // Codex app-server bridge. The helper is intentionally the only process
+    // allowed to launch Codex; callers can exchange JSON-RPC payloads only.
+    func startCodexAppServer(with reply: @escaping (Bool, String?) -> Void)
+    func sendCodexAppServerMessage(_ message: Data, with reply: @escaping (Bool) -> Void)
+    func nextCodexAppServerMessage(with reply: @escaping (Data?, String?) -> Void)
+    func stopCodexAppServer()
 }
-
-/*
- To use the service from an application or other process, use NSXPCConnection to establish a connection to the service by doing something like this:
-
-     connectionToService = NSXPCConnection(serviceName: "theboringteam.boringnotch.BoringNotchXPCHelper")
-     connectionToService.remoteObjectInterface = NSXPCInterface(with: (any BoringNotchXPCHelperProtocol).self)
-     connectionToService.resume()
-
- Once you have a connection to the service, you can use it like this:
-
-     if let proxy = connectionToService.remoteObjectProxy as? BoringNotchXPCHelperProtocol {
-         proxy.performCalculation(firstNumber: 23, secondNumber: 19) { result in
-             NSLog("Result of calculation is: \(result)")
-         }
-     }
-
- And, when you are finished with the service, clean up the connection like this:
-
-     connectionToService.invalidate()
-*/

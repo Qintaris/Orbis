@@ -210,6 +210,12 @@ struct ContentView: View {
                     .onChange(of: agentSessions.selectedSessionID) { _, _ in
                         updateAgentSessionNotchSize()
                     }
+                    .onChange(of: agentSessions.latestAttentionSessionID) { _, sessionID in
+                        presentAgentSession(sessionID)
+                    }
+                    .onChange(of: agentSessions.latestCompletedSessionID) { _, sessionID in
+                        presentAgentSession(sessionID)
+                    }
                     .onChange(of: coordinator.currentView) { _, _ in
                         updateAgentSessionNotchSize()
                     }
@@ -589,6 +595,18 @@ struct ContentView: View {
         withAnimation(.easeInOut(duration: 0.20)) {
             vm.notchSize = targetSize
         }
+    }
+
+    private func presentAgentSession(_ sessionID: String?) {
+        guard let sessionID else { return }
+        guard vm.screenUUID == nil || vm.screenUUID == coordinator.selectedScreenUUID else { return }
+
+        coordinator.currentView = .agents
+        agentSessions.selectedSessionID = sessionID
+        if vm.notchState == .closed {
+            _ = doOpen()
+        }
+        updateAgentSessionNotchSize()
     }
 
     // MARK: - Hover Management

@@ -9,6 +9,8 @@ final class XPCHelperClient: NSObject {
     
     private var remoteService: RemoteXPCService<BoringNotchXPCHelperProtocol>?
     private var connection: NSXPCConnection?
+    private var codexRemoteService: RemoteXPCService<BoringNotchXPCHelperProtocol>?
+    private var codexConnection: NSXPCConnection?
     private var lastKnownAuthorization: Bool?
     private var monitoringTask: Task<Void, Never>?
     private var lunarListener: BoringNotchXPCHelperLunarListener?
@@ -16,6 +18,7 @@ final class XPCHelperClient: NSObject {
     
     deinit {
         connection?.invalidate()
+        codexConnection?.invalidate()
         stopMonitoringAccessibilityAuthorization()
     }
     
@@ -75,6 +78,34 @@ final class XPCHelperClient: NSObject {
     @MainActor
     private func getRemoteService() -> RemoteXPCService<BoringNotchXPCHelperProtocol>? {
         remoteService
+    }
+
+    @MainActor
+    private func ensureCodexRemoteService() -> RemoteXPCService<BoringNotchXPCHelperProtocol> {
+        if let codexRemoteService { return codexRemoteService }
+
+        let connection = NSXPCConnection(serviceName: serviceName)
+        connection.interruptionHandler = { [weak self] in
+            Task { @MainActor in
+                self?.codexConnection = nil
+                self?.codexRemoteService = nil
+            }
+        }
+        connection.invalidationHandler = { [weak self] in
+            Task { @MainActor in
+                self?.codexConnection = nil
+                self?.codexRemoteService = nil
+            }
+        }
+        connection.resume()
+
+        let service = RemoteXPCService<BoringNotchXPCHelperProtocol>(
+            connection: connection,
+            remoteInterface: BoringNotchXPCHelperProtocol.self
+        )
+        codexConnection = connection
+        codexRemoteService = service
+        return service
     }
 
     private func makeLunarListenerInterface() -> NSXPCInterface {
@@ -345,6 +376,59 @@ final class XPCHelperClient: NSObject {
             }
             try await service.withService { service in
                 service.stopLunarEventStream()
+            }
+        } catch {
+            return
+        }
+    }
+
+    // MARK: - Codex App Server
+
+    nonisolated func startCodexAppServer() async -> (started: Bool, error: String?) {
+        do {
+            let service = await MainActor.run { ensureCodexRemoteService() }
+            return try await service.withContinuation { service, continuation in
+                service.startCodexAppServer { started, error in
+                    continuation.resume(returning: (started, error))
+                }
+            }
+        } catch {
+            NSLog("Orbis Codex bridge: XPC start failed: %@", error.localizedDescription)
+            return (false, "Orbis could not reach its local helper.")
+        }
+    }
+
+    nonisolated func sendCodexAppServerMessage(_ message: Data) async -> Bool {
+        do {
+            let service = await MainActor.run { ensureCodexRemoteService() }
+            return try await service.withContinuation { service, continuation in
+                service.sendCodexAppServerMessage(message) { sent in
+                    continuation.resume(returning: sent)
+                }
+            }
+        } catch {
+            return false
+        }
+    }
+
+    nonisolated func nextCodexAppServerMessage() async -> (message: Data?, error: String?) {
+        do {
+            let service = await MainActor.run { ensureCodexRemoteService() }
+            return try await service.withContinuation { service, continuation in
+                service.nextCodexAppServerMessage { message, error in
+                    continuation.resume(returning: (message, error))
+                }
+            }
+        } catch {
+            return (nil, "The Codex connection was interrupted.")
+        }
+    }
+
+    nonisolated func stopCodexAppServer() async {
+        do {
+            let service = await MainActor.run { ensureCodexRemoteService() }
+            try await service.withService { service in
+                service.stopCodexAppServer()
             }
         } catch {
             return

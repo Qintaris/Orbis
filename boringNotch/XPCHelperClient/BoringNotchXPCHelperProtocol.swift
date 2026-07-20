@@ -59,4 +59,10 @@ final class BNLunarBrightnessEvent: NSObject, NSSecureCoding {
     func stopLunarEventStream()
     /// Write Lunar's hideOSD preference (disable/enable Lunar's OSD when we replace it).
     func setLunarOSDHidden(_ hide: Bool, with reply: @escaping (Bool) -> Void)
+    // Codex app-server bridge. The helper is intentionally the only process
+    // allowed to launch Codex; callers can exchange JSON-RPC payloads only.
+    func startCodexAppServer(with reply: @escaping (Bool, String?) -> Void)
+    func sendCodexAppServerMessage(_ message: Data, with reply: @escaping (Bool) -> Void)
+    func nextCodexAppServerMessage(with reply: @escaping (Data?, String?) -> Void)
+    func stopCodexAppServer()
 }

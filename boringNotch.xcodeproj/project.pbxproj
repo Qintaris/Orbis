@@ -148,6 +148,7 @@
 		C4A11E012F01000100000001 /* AgentSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A11E002F01000100000001 /* AgentSession.swift */; };
 		C4A11E032F01000100000001 /* AgentSessionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A11E022F01000100000001 /* AgentSessionsView.swift */; };
 		C4A11E052F01000100000001 /* CodexSessionsProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A11E042F01000100000001 /* CodexSessionsProvider.swift */; };
+		C4A11E072F01000100000001 /* CodexAppServerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4A11E062F01000100000001 /* CodexAppServerClient.swift */; };
 		B1A78C822C8BA08100BD51B0 /* FullscreenMediaDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A78C812C8BA08100BD51B0 /* FullscreenMediaDetection.swift */; };
 		B1B112912C6A572100093D8F /* EditPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B112902C6A572100093D8F /* EditPanelView.swift */; };
 		B1B112932C6A577E00093D8F /* MouseTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B112922C6A577E00093D8F /* MouseTracker.swift */; };
@@ -337,6 +338,7 @@
 		C4A11E002F01000100000001 /* AgentSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSession.swift; sourceTree = "<group>"; };
 		C4A11E022F01000100000001 /* AgentSessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionsView.swift; sourceTree = "<group>"; };
 		C4A11E042F01000100000001 /* CodexSessionsProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexSessionsProvider.swift; sourceTree = "<group>"; };
+		C4A11E062F01000100000001 /* CodexAppServerClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexAppServerClient.swift; sourceTree = "<group>"; };
 		B1C974332C642B6D0000E707 /* MarqueeTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarqueeTextView.swift; sourceTree = "<group>"; };
 		B1CE8CFD2C6F659400DD9871 /* KeyboardShortcutsHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcutsHelper.swift; sourceTree = "<group>"; };
 		B1D365CD2C6A979C0047BDBC /* LiveActivityModifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityModifier.swift; sourceTree = "<group>"; };
@@ -730,6 +732,7 @@
 			isa = PBXGroup;
 			children = (
 				C4A11E002F01000100000001 /* AgentSession.swift */,
+				C4A11E062F01000100000001 /* CodexAppServerClient.swift */,
 				C4A11E042F01000100000001 /* CodexSessionsProvider.swift */,
 				11F748812ECB07A400F841DB /* MusicControlButton.swift */,
 				118D1FD02E98FF5F00A2FF63 /* SharingStateManager.swift */,
@@ -1036,6 +1039,7 @@
 				C4A11E012F01000100000001 /* AgentSession.swift in Sources */,
 				C4A11E032F01000100000001 /* AgentSessionsView.swift in Sources */,
 				C4A11E052F01000100000001 /* CodexSessionsProvider.swift in Sources */,
+				C4A11E072F01000100000001 /* CodexAppServerClient.swift in Sources */,
 				B1F747F92EC7E94000F841DB /* LottieView.swift in Sources */,
 				B1C974342C642B6D0000E707 /* MarqueeTextView.swift in Sources */,
 				14288DE82C6E01C800B9F80C /* ProgressIndicator.swift in Sources */,
