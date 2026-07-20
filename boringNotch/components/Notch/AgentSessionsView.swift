@@ -777,7 +777,7 @@ struct AgentSessionCompactStatusView: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "sparkles")
+            Image(systemName: "square.stack.3d.up.fill")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.cyan)
 
@@ -788,13 +788,18 @@ struct AgentSessionCompactStatusView: View {
 
             Spacer(minLength: 3)
 
-            HStack(spacing: -3) {
+            HStack(spacing: 5) {
                 ForEach(Array(store.activeSessions.prefix(3))) { session in
-                    Image(systemName: session.status.icon)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(session.status.color)
-                        .frame(width: 18, height: 18)
-                        .background(.black, in: Circle())
+                    Circle()
+                        .fill(session.status.color)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: session.status.color.opacity(0.55), radius: 2)
+                }
+
+                if store.activeCount > 3 {
+                    Text("+\(store.activeCount - 3)")
+                        .font(.system(size: 8, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.62))
                 }
             }
         }
