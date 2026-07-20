@@ -161,6 +161,7 @@ final class AgentSessionsStore: ObservableObject {
     @Published private(set) var pendingActions: [CodexPendingAction] = []
     @Published private(set) var resolvingActionIDs = Set<String>()
     @Published private(set) var interactionErrors: [String: String] = [:]
+    @Published private(set) var unavailableTranscriptIDs = Set<String>()
     @Published private(set) var latestCompletedSessionID: String?
     @Published private(set) var latestAttentionSessionID: String?
 
@@ -202,6 +203,12 @@ final class AgentSessionsStore: ObservableObject {
         !sessions.isEmpty
     }
 
+    var latestCompletedSession: AgentSession? {
+        latestCompletedSessionID.flatMap { completedID in
+            sessions.first(where: { $0.id == completedID })
+        }
+    }
+
     var shouldShowAgentsTab: Bool {
         hasSessions || sourceState != .live
     }
@@ -210,6 +217,7 @@ final class AgentSessionsStore: ObservableObject {
         selectedSessionID = selectedSessionID == sessionID ? nil : sessionID
         if selectedSessionID == sessionID {
             interactionErrors.removeValue(forKey: sessionID)
+            unavailableTranscriptIDs.remove(sessionID)
             controlClient.loadThread(sessionID)
         }
     }
@@ -228,6 +236,10 @@ final class AgentSessionsStore: ObservableObject {
 
     func isOwnedByOrbis(_ sessionID: String) -> Bool {
         orbisThreadIDs.contains(sessionID)
+    }
+
+    func isInteractive(_ sessionID: String) -> Bool {
+        !unavailableTranscriptIDs.contains(sessionID)
     }
 
     func sendMessage(_ text: String, to sessionID: String) {
@@ -493,8 +505,22 @@ final class AgentSessionsStore: ObservableObject {
 
         controlClient.onTranscriptLoaded = { [weak self] threadID, messages in
             guard let self else { return }
+            self.unavailableTranscriptIDs.remove(threadID)
             let localMessages = self.transcripts[threadID, default: []].filter { $0.id.hasPrefix("local-") }
             self.transcripts[threadID] = Array((messages + localMessages).suffix(12))
+        }
+        controlClient.onTranscriptUnavailable = { [weak self] threadID in
+            guard let self else { return }
+            self.interactionErrors.removeValue(forKey: threadID)
+            self.unavailableTranscriptIDs.insert(threadID)
+            self.transcripts[threadID] = [
+                CodexLiveMessage(
+                    id: "unavailable-\(threadID)",
+                    role: .system,
+                    text: "History unavailable here — open this task in Codex.",
+                    createdAt: Date()
+                )
+            ]
         }
         controlClient.onThreadCreated = { [weak self] threadID, cwd, message in
             guard let self else { return }

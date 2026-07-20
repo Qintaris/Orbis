@@ -106,6 +106,7 @@ final class CodexAppServerClient: ObservableObject {
     @Published private(set) var connectionState: CodexControlConnectionState = .disconnected
 
     var onTranscriptLoaded: ((String, [CodexLiveMessage]) -> Void)?
+    var onTranscriptUnavailable: ((String) -> Void)?
     var onThreadStatuses: (([String: CodexThreadRuntimeStatus]) -> Void)?
     var onThreadCreated: ((String, String, String) -> Void)?
     var onAgentDelta: ((String, String) -> Void)?
@@ -184,22 +185,7 @@ final class CodexAppServerClient: ObservableObject {
 
     func loadThread(_ threadID: String) {
         connectIfNeeded { [weak self] in
-            self?.request(
-                method: "thread/read",
-                // Full rollouts can reach hundreds of megabytes. The notch
-                // loads the compact thread preview, then streams new replies.
-                // Full history remains available in Codex itself.
-                params: ["threadId": threadID, "includeTurns": false]
-            ) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let response):
-                    let messages = self.messages(from: response)
-                    self.onTranscriptLoaded?(threadID, messages)
-                case .failure(let error):
-                    self.onError?(threadID, error.localizedDescription)
-                }
-            }
+            self?.readThread(threadID, resumeIfNeeded: true)
         }
     }
 
@@ -406,6 +392,60 @@ final class CodexAppServerClient: ObservableObject {
                 self.onError?(threadID, error.localizedDescription)
             case .success:
                 self.startTurn(threadID: threadID, text: text)
+            }
+        }
+    }
+
+    private func readThread(_ threadID: String, resumeIfNeeded: Bool) {
+        request(
+            method: "thread/read",
+            // Full rollouts can reach hundreds of megabytes. The notch loads
+            // the compact preview, then streams new replies. Full history
+            // remains available in Codex itself.
+            params: ["threadId": threadID, "includeTurns": false]
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let response):
+                self.onTranscriptLoaded?(threadID, self.messages(from: response))
+            case .failure(let error)
+                where resumeIfNeeded
+                    && error.localizedDescription.localizedCaseInsensitiveContains("thread not loaded"):
+                self.resumeThreadForPreview(threadID)
+            case .failure(let error):
+                if error.localizedDescription.localizedCaseInsensitiveContains("no rollout found") {
+                    self.onTranscriptUnavailable?(threadID)
+                } else {
+                    self.onError?(threadID, error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func resumeThreadForPreview(_ threadID: String) {
+        request(
+            method: "thread/resume",
+            params: [
+                "threadId": threadID,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user"
+            ]
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let response):
+                let messages = self.messages(from: response)
+                if messages.isEmpty {
+                    self.readThread(threadID, resumeIfNeeded: false)
+                } else {
+                    self.onTranscriptLoaded?(threadID, messages)
+                }
+            case .failure(let error):
+                if error.localizedDescription.localizedCaseInsensitiveContains("no rollout found") {
+                    self.onTranscriptUnavailable?(threadID)
+                } else {
+                    self.onError?(threadID, error.localizedDescription)
+                }
             }
         }
     }

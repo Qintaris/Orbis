@@ -35,7 +35,7 @@ struct AgentSessionsView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVStack(spacing: 6) {
                             if !store.activeSessions.isEmpty {
-                                AgentSessionSectionLabel(title: "Recent activity", tint: .cyan)
+                                AgentSessionSectionLabel(title: "Active", tint: .cyan)
                             }
 
                             ForEach(store.activeSessions) { session in
@@ -44,7 +44,7 @@ struct AgentSessionsView: View {
 
                             let idleSessions = store.sessions.filter { !$0.status.isActive }
                             if !idleSessions.isEmpty {
-                                AgentSessionSectionLabel(title: "Recent sessions", tint: .secondary)
+                                AgentSessionSectionLabel(title: "Recent", tint: .secondary)
                             }
 
                             ForEach(idleSessions) { session in
@@ -208,7 +208,7 @@ struct AgentSessionsView: View {
                 .accessibilityLabel("Agent sessions")
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Agent command center")
+                Text("Agents")
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -323,24 +323,19 @@ struct AgentSessionRow: View {
 
     var body: some View {
         Button(action: onOpen) {
-            HStack(spacing: 8) {
-                Image(systemName: session.status.icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(session.status.color)
-                    .frame(width: 20)
+            HStack(spacing: 9) {
+                Circle()
+                    .fill(session.status.color)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: session.status.color.opacity(session.status.isActive ? 0.7 : 0), radius: 3)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(session.workspace)
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-
-                        AgentTag(label: session.agent, tint: session.agentColor)
-                        AgentTag(label: session.model, tint: .secondary)
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.workspace)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
 
                     Text(session.title)
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -348,29 +343,24 @@ struct AgentSessionRow: View {
 
                 Spacer(minLength: 4)
 
-                VStack(alignment: .trailing, spacing: 3) {
-                    AgentStatusPill(status: session.status)
+                Text(session.status.label)
+                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(session.status.color)
 
-                    Text(session.terminal)
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-
-                Image(systemName: "chevron.right")
+                Image(systemName: isSelected ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
             .background(
-                (isSelected ? session.status.color : Color.white).opacity(isSelected ? 0.12 : 0.055),
-                in: RoundedRectangle(cornerRadius: 10)
+                (isSelected ? session.status.color.opacity(0.10) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 9)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
-                        isSelected ? session.status.color.opacity(0.5) : Color.white.opacity(0.07),
+                        isSelected ? session.status.color.opacity(0.28) : Color.white.opacity(0.055),
                         lineWidth: 1
                     )
             }
@@ -414,17 +404,16 @@ struct AgentSessionDetailView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(
-            LinearGradient(
-                colors: [session.status.color.opacity(0.12), Color.white.opacity(0.035)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 12)
-        )
+        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(session.status.color.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        }
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(session.status.color)
+                .frame(width: 2)
+                .padding(.vertical, 10)
         }
     }
 
@@ -438,6 +427,11 @@ struct AgentSessionDetailView: View {
                 .lineLimit(1)
 
             Spacer(minLength: 4)
+
+            Text(session.model)
+                .font(.system(size: 8, weight: .medium, design: .rounded))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
 
             if session.status == .completed {
                 Button("Mark reviewed") {
@@ -514,23 +508,23 @@ struct AgentSessionDetailView: View {
             .controlSize(.small)
             .tint(.cyan)
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canSendToSession)
-            .help(canSendToSession ? "Send" : "Use New task to start a controlled Orbis conversation")
+            .help(canSendToSession ? "Send" : "Wait for this Codex task to finish before replying")
         }
     }
 
     private var canSendToSession: Bool {
         store.controlState.isConnected
-            && store.isOwnedByOrbis(session.id)
+            && store.isInteractive(session.id)
             && (!session.status.isActive || store.isManagedByOrbis(session.id))
     }
 
     private var composerPlaceholder: String {
-        if store.isOwnedByOrbis(session.id) {
-            return session.status.isActive && !store.isManagedByOrbis(session.id)
-                ? "Codex Desktop is working…"
-                : "Message Codex…"
+        if !store.isInteractive(session.id) {
+            return "Open in Codex to continue…"
         }
-        return "Use New task to chat here…"
+        return session.status.isActive && !store.isManagedByOrbis(session.id)
+            ? "Codex is working — reply when finished…"
+            : "Reply to Codex…"
     }
 
     private func sendDraft() {
@@ -609,10 +603,10 @@ private struct CodexPendingActionView: View {
             }
         }
         .padding(8)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
         .overlay {
             RoundedRectangle(cornerRadius: 9)
-                .stroke(Color.orange.opacity(0.25), lineWidth: 1)
+                .stroke(Color.orange.opacity(0.20), lineWidth: 1)
         }
         .disabled(isResolving)
         .opacity(isResolving ? 0.65 : 1)
@@ -708,49 +702,6 @@ private struct CodexPendingActionView: View {
     }
 }
 
-struct AgentEventTimeline: View {
-    let events: [AgentSessionEvent]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(events.suffix(3).reversed())) { event in
-                HStack(spacing: 7) {
-                    Image(systemName: event.kind.icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(event.kind.color)
-                        .frame(width: 16)
-
-                    Text(event.title)
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.85))
-
-                    Text(event.detail)
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-        }
-        .padding(.top, 1)
-    }
-}
-
-struct AgentTag: View {
-    let label: String
-    let tint: Color
-
-    var body: some View {
-        Text(label)
-            .font(.system(size: 8, weight: .bold, design: .rounded))
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.13), in: Capsule())
-    }
-}
-
 struct AgentStatusPill: View {
     let status: AgentSessionStatus
 
@@ -766,6 +717,44 @@ struct AgentStatusPill: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(status.color.opacity(0.12), in: Capsule())
+    }
+}
+
+@MainActor
+struct AgentSessionCompletionCompactView: View {
+    @EnvironmentObject var vm: BoringViewModel
+    let session: AgentSession
+    let onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .bold))
+
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Done")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+
+                    Text(session.workspace)
+                        .font(.system(size: 8, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 3)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .opacity(0.65)
+            }
+            .foregroundStyle(.black.opacity(0.88))
+            .padding(.horizontal, 8)
+            .frame(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open completed Codex task")
+        .accessibilityLabel("Codex task finished in \(session.workspace). Open task.")
     }
 }
 

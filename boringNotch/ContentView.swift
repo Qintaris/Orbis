@@ -116,6 +116,18 @@ struct ContentView: View {
 
     private var displayClosedNotchHeight: CGFloat { isNotchHeightZero ? 10 : vm.effectiveClosedNotchHeight }
 
+    private var showsAgentCompletion: Bool {
+        vm.notchState == .closed
+            && !vm.hideOnClosed
+            && agentSessions.latestCompletedSession != nil
+    }
+
+    private var notchSurfaceColor: Color {
+        showsAgentCompletion
+            ? Color(red: 0.20, green: 0.84, blue: 0.42)
+            : .black
+    }
+
     var body: some View {
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
@@ -133,12 +145,12 @@ struct ContentView: View {
                         vm.notchState == .open ? cornerRadiusInsets.opened.top : cornerRadiusInsets.closed.bottom
                     )
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
-                    .background(.black)
+                    .background(notchSurfaceColor)
                     .clipShape(currentNotchShape)
                           .overlay(alignment: .top) {
                               displayClosedNotchHeight.isZero && vm.notchState == .closed ? nil
                         : Rectangle()
-                            .fill(.black)
+                            .fill(notchSurfaceColor)
                             .frame(height: 1)
                             .padding(.horizontal, topCornerRadius)
                     }
@@ -146,6 +158,7 @@ struct ContentView: View {
                         color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow])
                             ? .black.opacity(0.7) : .clear, radius: 6
                     )
+                    .animation(.easeInOut(duration: 0.28), value: showsAgentCompletion)
                     // Removed conditional bottom padding when using custom 0 notch to keep layout stable
                     .opacity((isNotchHeightZero && vm.notchState == .closed) ? 0.01 : 1)
                 
@@ -216,7 +229,9 @@ struct ContentView: View {
                         presentAgentSession(sessionID)
                     }
                     .onChange(of: agentSessions.latestCompletedSessionID) { _, sessionID in
-                        presentAgentSession(sessionID)
+                        if sessionID != nil && Defaults[.enableHaptics] {
+                            haptics.toggle()
+                        }
                     }
                     .onChange(of: coordinator.currentView) { previousView, currentView in
                         // A detail selection controls the expanded 420 pt Agent
@@ -357,6 +372,13 @@ struct ContentView: View {
                               gestureProgress: $gestureProgress
                           )
                               .transition(.opacity)
+                      } else if let completedSession = agentSessions.latestCompletedSession,
+                                vm.notchState == .closed,
+                                !vm.hideOnClosed {
+                          AgentSessionCompletionCompactView(session: completedSession) {
+                              presentAgentSession(completedSession.id)
+                          }
+                          .transition(.opacity)
                       } else if agentSessions.hasActiveSessions && vm.notchState == .closed && !vm.hideOnClosed {
                           if kickbacks.isConnected, let creative = kickbacks.creative {
                               KickbacksCompactAdView(creative: creative)
