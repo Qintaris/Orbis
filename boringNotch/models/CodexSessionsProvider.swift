@@ -35,6 +35,14 @@ struct CodexThreadSnapshot: Sendable {
     let origin: CodexSessionOrigin
     let updatedAtMilliseconds: Int64
     let isActive: Bool
+    let recentTurnIDs: [String]
+}
+
+private struct CodexTaskLifecycle {
+    let isActive: Bool
+    let recentTurnIDs: [String]
+
+    static let inactive = CodexTaskLifecycle(isActive: false, recentTurnIDs: [])
 }
 
 enum CodexSessionOrigin: Sendable {
@@ -59,6 +67,7 @@ enum CodexSessionOrigin: Sendable {
 
 struct CodexSessionsProvider: Sendable {
     private static let activeWriteWindow: TimeInterval = 90
+    private static let recentTurnLookback: TimeInterval = 30
     private static let lifecycleScanChunkBytes = 8 * 1_024 * 1_024
     private static let maximumLifecycleLineBytes = 2 * 1_024 * 1_024
     private static let databaseNamePattern = #"^state(?:_\d+)?\.sqlite$"#
@@ -84,17 +93,19 @@ struct CodexSessionsProvider: Sendable {
             .standardizedFileURL
 
         return records.map { record in
-            CodexThreadSnapshot(
+            let lifecycle = latestTaskLifecycle(
+                rolloutPath: record.rolloutPath,
+                sessionsRoot: sessionsRoot
+            )
+            return CodexThreadSnapshot(
                 id: record.id,
                 cwd: record.cwd,
                 title: record.title,
                 model: record.model,
                 origin: record.origin,
                 updatedAtMilliseconds: record.updatedAtMilliseconds,
-                isActive: hasUnfinishedTask(
-                    rolloutPath: record.rolloutPath,
-                    sessionsRoot: sessionsRoot
-                )
+                isActive: lifecycle.isActive,
+                recentTurnIDs: lifecycle.recentTurnIDs
             )
         }
     }
@@ -316,7 +327,10 @@ struct CodexSessionsProvider: Sendable {
         return .codex
     }
 
-    private func hasUnfinishedTask(rolloutPath: String, sessionsRoot: URL) -> Bool {
+    private func latestTaskLifecycle(
+        rolloutPath: String,
+        sessionsRoot: URL
+    ) -> CodexTaskLifecycle {
         let rolloutURL = URL(fileURLWithPath: rolloutPath).resolvingSymlinksInPath()
         let resolvedSessionsRoot = sessionsRoot.resolvingSymlinksInPath()
         let sessionsPath = resolvedSessionsRoot.path.hasSuffix("/")
@@ -324,7 +338,7 @@ struct CodexSessionsProvider: Sendable {
             : resolvedSessionsRoot.path + "/"
 
         guard rolloutURL.path.hasPrefix(sessionsPath) else {
-            return false
+            return .inactive
         }
 
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: rolloutURL.path),
@@ -334,25 +348,31 @@ struct CodexSessionsProvider: Sendable {
               Date().timeIntervalSince(modifiedAt) <= Self.activeWriteWindow,
               let handle = try? FileHandle(forReadingFrom: rolloutURL)
         else {
-            return false
+            return .inactive
         }
         defer { try? handle.close() }
 
-        guard let fileEndOffset = try? handle.seekToEnd() else { return false }
+        guard let fileEndOffset = try? handle.seekToEnd() else { return .inactive }
         var chunkEndOffset = fileEndOffset
+        var latestIsActive: Bool?
+        var recentTurnIDs: [String] = []
+        let recentEventCutoff = Date().addingTimeInterval(-Self.recentTurnLookback)
+        let timestampFormatter = ISO8601DateFormatter()
+        timestampFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
         do {
-            while chunkEndOffset > 0 {
+            lifecycleScan: while chunkEndOffset > 0 {
                 let scanByteCount = min(UInt64(Self.lifecycleScanChunkBytes), chunkEndOffset)
                 let chunkStartOffset = chunkEndOffset - scanByteCount
                 try handle.seek(toOffset: chunkStartOffset)
                 guard var data = try handle.read(upToCount: Int(scanByteCount)), !data.isEmpty else {
-                    return false
+                    return .inactive
                 }
 
                 // Chunks overlap by the maximum accepted line size so a marker
                 // split across a boundary is parsed by the preceding chunk.
                 if chunkStartOffset > 0 {
-                    guard let newline = data.firstIndex(of: 0x0A) else { return false }
+                    guard let newline = data.firstIndex(of: 0x0A) else { return .inactive }
                     data.removeSubrange(data.startIndex ... newline)
                 }
 
@@ -366,11 +386,34 @@ struct CodexSessionsProvider: Sendable {
 
                     switch eventType {
                     case "task_started":
-                        return true
+                        let turnID = (payload["turn_id"] as? String)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if latestIsActive == nil {
+                            latestIsActive = true
+                        }
+                        if let turnID,
+                           !turnID.isEmpty,
+                           let timestamp = object["timestamp"] as? String,
+                           let eventDate = timestampFormatter.date(from: timestamp),
+                           eventDate >= recentEventCutoff,
+                           !recentTurnIDs.contains(turnID)
+                        {
+                            recentTurnIDs.append(turnID)
+                        }
                     case "task_complete", "task_cancelled", "task_aborted":
-                        return false
+                        if latestIsActive == nil {
+                            latestIsActive = false
+                        }
                     default:
                         continue
+                    }
+
+                    if latestIsActive != nil,
+                       let timestamp = object["timestamp"] as? String,
+                       let eventDate = timestampFormatter.date(from: timestamp),
+                       eventDate < recentEventCutoff
+                    {
+                        break lifecycleScan
                     }
                 }
 
@@ -381,10 +424,13 @@ struct CodexSessionsProvider: Sendable {
                 )
             }
         } catch {
-            return false
+            return .inactive
         }
 
-        return false
+        return CodexTaskLifecycle(
+            isActive: latestIsActive ?? false,
+            recentTurnIDs: recentTurnIDs
+        )
     }
 
 }

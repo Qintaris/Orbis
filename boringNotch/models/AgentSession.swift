@@ -165,6 +165,7 @@ final class AgentSessionsStore: ObservableObject {
     @Published private(set) var queuedMessages: [String: [String]] = [:]
     @Published private(set) var latestCompletedSessionID: String?
     @Published private(set) var latestAttentionSessionID: String?
+    @Published private(set) var startedTurnGeneration = 0
 
     private var refreshTask: Task<Void, Never>?
     private var isRefreshing = false
@@ -175,6 +176,7 @@ final class AgentSessionsStore: ObservableObject {
     private var lifecycleActiveThreadIDs = Set<String>()
     private var recentCompletions: [String: Date] = [:]
     private var confirmedCompletedThreadIDs = Set<String>()
+    private var observedTurnRevisions = Set<String>()
     private var pendingQueuedMessages: [String: [String]] = [:]
     private let controlClient = CodexAppServerClient.shared
 
@@ -427,6 +429,19 @@ final class AgentSessionsStore: ObservableObject {
             }.value
 
             guard !Task.isCancelled else { return }
+            let recentTurnRevisions = Set(snapshots.flatMap { snapshot in
+                snapshot.recentTurnIDs.map { "\(snapshot.id):\($0)" }
+            })
+            let discoveredTurnCount = recentTurnRevisions
+                .subtracting(observedTurnRevisions)
+                .count
+            observedTurnRevisions.formUnion(recentTurnRevisions)
+            if observedTurnRevisions.count > 2_048 {
+                observedTurnRevisions = recentTurnRevisions
+            }
+            if discoveredTurnCount > 0 {
+                startedTurnGeneration += discoveredTurnCount
+            }
             lifecycleActiveThreadIDs = Set(snapshots.filter(\.isActive).map(\.id))
             let previouslyActiveIDs = Set(
                 sessions

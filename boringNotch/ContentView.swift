@@ -233,7 +233,13 @@ struct ContentView: View {
                         updateAgentSessionNotchSize()
                     }
                     .onChange(of: agentSessions.activeCount) { _, _ in
+                        kickbacks.setHasActiveWork(agentSessions.hasActiveSessions)
                         updateAgentSessionNotchSize(allowShrink: !isHovering)
+                    }
+                    .onChange(of: agentSessions.startedTurnGeneration) { previous, current in
+                        if current > previous {
+                            kickbacks.agentTurnDidStart()
+                        }
                     }
                     .onChange(of: isAgentQuickTaskComposerVisible) { _, _ in
                         updateAgentSessionNotchSize()
@@ -270,6 +276,9 @@ struct ContentView: View {
                                 }
                             }
                         }
+                    }
+                    .onAppear {
+                        kickbacks.setHasActiveWork(agentSessions.hasActiveSessions)
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
