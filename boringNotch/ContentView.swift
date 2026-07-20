@@ -421,9 +421,8 @@ struct ContentView: View {
                     }
                 }
                 .transition(
-                    .scale(scale: 0.8, anchor: .top)
-                    .combined(with: .opacity)
-                    .animation(.smooth(duration: 0.35))
+                    .opacity
+                    .animation(.easeOut(duration: 0.16))
                 )
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
@@ -587,7 +586,7 @@ struct ContentView: View {
         let targetSize = hasSelectedAgentSession ? expandedOpenNotchSize : openNotchSize
 
         guard vm.notchSize != targetSize else { return }
-        withAnimation(animationSpring) {
+        withAnimation(.easeInOut(duration: 0.20)) {
             vm.notchSize = targetSize
         }
     }

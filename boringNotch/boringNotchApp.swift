@@ -351,7 +351,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             width: targetSize.width,
             height: targetSize.height
         )
-        matchingWindow.setFrame(targetFrame, display: true, animate: true)
+        // SwiftUI owns the content transition. Animating the NSWindow as well
+        // makes clicks feel like the whole notch jumps because both animations
+        // run with different timing curves.
+        matchingWindow.setFrame(targetFrame, display: true, animate: false)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
