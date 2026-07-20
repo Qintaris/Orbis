@@ -126,7 +126,7 @@ struct ContentView: View {
 
     private var notchSurfaceColor: Color {
         showsAgentCompletion
-            ? Color(red: 0.36, green: 0.10, blue: 0.58)
+            ? Color(red: 0.22, green: 0.05, blue: 0.34)
             : .black
     }
 
