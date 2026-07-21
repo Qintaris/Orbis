@@ -1,6 +1,7 @@
 name: Build Orbis for macOS
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - '*'
