@@ -8,6 +8,12 @@
   A native macOS notch workspace for music, AirDrop and live Codex agent sessions.
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/orbis-agent-workspace.png" alt="Orbis Agents workspace showing active Codex sessions, an expanded session and an inline reply field" width="100%">
+</p>
+
+<p align="center"><sub>Live Codex sessions, status and replies—without leaving the notch.</sub></p>
+
 > [!IMPORTANT]
 > Orbis is an independent, experimental fork of
 > [Boring Notch](https://github.com/TheBoredTeam/boring.notch). It is not
@@ -47,6 +53,12 @@ to the expected local Codex and VS Code locations.
 The current Kickbacks integration is deliberately **display-only**. When Codex
 is genuinely working, Orbis can mirror the latest bounded creative cached by an
 officially installed Kickbacks VS Code extension.
+
+<p align="center">
+  <img src="docs/screenshots/kickbacks-sponsored-status.png" alt="Compact sponsored status displayed in the closed Orbis notch" width="620">
+</p>
+
+<p align="center"><sub>A compact sponsored status mirrored while Codex is working.</sub></p>
 
 Orbis does not read Kickbacks authentication values, call private advertising
 or billing endpoints, fabricate impressions, or claim that mirrored views are
