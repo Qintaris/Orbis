@@ -1,4 +1,4 @@
-name: Build for macOS
+name: Build Orbis for macOS
 
 on:
   push:
@@ -19,18 +19,8 @@ permissions:
 
 jobs:
   build:
-    name: Build Boring Notch (${{ matrix.xcode }} on ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            xcode: "~26.0"
-          - os: macos-26
-            xcode: "^26"
-          - os: xcode-27
-            xcode: "^27"
+    name: Build Orbis
+    runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -38,11 +28,10 @@ jobs:
       - name: Build
         uses: mxcl/xcodebuild@d3ee9b419c1be9a988086c58fe0988f32d99cfc5 # v3.6.0
         with:
-          xcode: ${{ matrix.xcode }}
+          xcode: "^26"
           platform: macOS
           scheme: boringNotch
           action: build
           verbosity: xcpretty
           upload-logs: always
           configuration: release
-

@@ -227,11 +227,11 @@ struct SoftwareUpdatePermissionView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundColor(.effectiveAccent)
 
-            Text("Keep Boring Notch Updated")
+            Text("Keep Orbis Updated")
                 .font(.title)
                 .fontWeight(.semibold)
 
-            Text("Boring Notch can check for updates in the background. You can still check manually from the menu bar at any time.")
+            Text("Orbis can check for updates in the background. You can still check manually from Settings at any time.")
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 34)

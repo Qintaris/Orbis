@@ -621,11 +621,21 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                 return nil
             }
 
-            let sanitized: [String: Any] = [
+            var sanitized: [String: Any] = [
                 "adText": text,
                 "clickUrl": clickURL.absoluteString,
                 "ts": timestamp
             ]
+
+            if let rawAdID = source["adId"] as? String {
+                let adID = rawAdID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !adID.isEmpty,
+                   adID.utf8.count <= 128,
+                   adID.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+                {
+                    sanitized["adId"] = adID
+                }
+            }
 
             return try JSONSerialization.data(withJSONObject: sanitized)
         } catch {

@@ -815,6 +815,33 @@ struct AgentSessionCompactStatusView: View {
 }
 
 @MainActor
+struct AgentSessionClosedStatusView: View {
+    @ObservedObject private var store: AgentSessionsStore
+    @ObservedObject private var kickbacks: KickbacksIntegration
+
+    init(store: AgentSessionsStore, kickbacks: KickbacksIntegration) {
+        self.store = store
+        self.kickbacks = kickbacks
+    }
+
+    var body: some View {
+        ZStack {
+            if let creative = kickbacks.presentedCreative {
+                KickbacksCompactAdView(creative: creative)
+                    .transition(.opacity)
+            } else {
+                AgentSessionCompactStatusView(store: store)
+                    .transition(.opacity)
+            }
+        }
+        .animation(
+            .easeInOut(duration: 0.18),
+            value: kickbacks.presentedCreative?.stableIdentity
+        )
+    }
+}
+
+@MainActor
 struct KickbacksCompactAdView: View {
     @EnvironmentObject var vm: BoringViewModel
     let creative: KickbacksCreative

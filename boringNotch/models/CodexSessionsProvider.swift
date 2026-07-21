@@ -35,14 +35,20 @@ struct CodexThreadSnapshot: Sendable {
     let origin: CodexSessionOrigin
     let updatedAtMilliseconds: Int64
     let isActive: Bool
-    let recentTurnIDs: [String]
+    let isThinking: Bool
+    let recentThinkingRevisionIDs: [String]
 }
 
 private struct CodexTaskLifecycle {
     let isActive: Bool
-    let recentTurnIDs: [String]
+    let isThinking: Bool
+    let recentThinkingRevisionIDs: [String]
 
-    static let inactive = CodexTaskLifecycle(isActive: false, recentTurnIDs: [])
+    static let inactive = CodexTaskLifecycle(
+        isActive: false,
+        isThinking: false,
+        recentThinkingRevisionIDs: []
+    )
 }
 
 enum CodexSessionOrigin: Sendable {
@@ -68,7 +74,8 @@ enum CodexSessionOrigin: Sendable {
 struct CodexSessionsProvider: Sendable {
     private static let activeWriteWindow: TimeInterval = 90
     private static let recentTurnLookback: TimeInterval = 30
-    private static let lifecycleScanChunkBytes = 8 * 1_024 * 1_024
+    private static let initialLifecycleScanBytes = 256 * 1_024
+    private static let maximumLifecycleScanBytes = 8 * 1_024 * 1_024
     private static let maximumLifecycleLineBytes = 2 * 1_024 * 1_024
     private static let databaseNamePattern = #"^state(?:_\d+)?\.sqlite$"#
 
@@ -105,7 +112,8 @@ struct CodexSessionsProvider: Sendable {
                 origin: record.origin,
                 updatedAtMilliseconds: record.updatedAtMilliseconds,
                 isActive: lifecycle.isActive,
-                recentTurnIDs: lifecycle.recentTurnIDs
+                isThinking: lifecycle.isThinking,
+                recentThinkingRevisionIDs: lifecycle.recentThinkingRevisionIDs
             )
         }
     }
@@ -353,74 +361,129 @@ struct CodexSessionsProvider: Sendable {
         defer { try? handle.close() }
 
         guard let fileEndOffset = try? handle.seekToEnd() else { return .inactive }
-        var chunkEndOffset = fileEndOffset
         var latestIsActive: Bool?
-        var recentTurnIDs: [String] = []
+        var latestIsThinking: Bool?
+        var recentThinkingRevisionIDs: [String] = []
         let recentEventCutoff = Date().addingTimeInterval(-Self.recentTurnLookback)
         let timestampFormatter = ISO8601DateFormatter()
         timestampFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         do {
-            lifecycleScan: while chunkEndOffset > 0 {
-                let scanByteCount = min(UInt64(Self.lifecycleScanChunkBytes), chunkEndOffset)
-                let chunkStartOffset = chunkEndOffset - scanByteCount
+            var scanByteCount = min(UInt64(Self.initialLifecycleScanBytes), fileEndOffset)
+            lifecycleScan: while scanByteCount > 0 {
+                let chunkStartOffset = fileEndOffset - scanByteCount
                 try handle.seek(toOffset: chunkStartOffset)
                 guard var data = try handle.read(upToCount: Int(scanByteCount)), !data.isEmpty else {
                     return .inactive
                 }
 
                 // Chunks overlap by the maximum accepted line size so a marker
-                // split across a boundary is parsed by the preceding chunk.
+                // split across the initial tail triggers a larger bounded read.
                 if chunkStartOffset > 0 {
-                    guard let newline = data.firstIndex(of: 0x0A) else { return .inactive }
+                    guard let newline = data.firstIndex(of: 0x0A) else {
+                        guard scanByteCount < UInt64(Self.maximumLifecycleScanBytes) else {
+                            return .inactive
+                        }
+                        scanByteCount = min(
+                            fileEndOffset,
+                            min(UInt64(Self.maximumLifecycleScanBytes), scanByteCount * 4)
+                        )
+                        continue lifecycleScan
+                    }
                     data.removeSubrange(data.startIndex ... newline)
                 }
 
                 for line in data.split(separator: 0x0A, omittingEmptySubsequences: true).reversed() {
                     guard line.count <= Self.maximumLifecycleLineBytes,
                           let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                          object["type"] as? String == "event_msg",
-                          let payload = object["payload"] as? [String: Any],
-                          let eventType = payload["type"] as? String
+                          let recordType = object["type"] as? String,
+                          let payload = object["payload"] as? [String: Any]
                     else { continue }
 
-                    switch eventType {
-                    case "task_started":
-                        let turnID = (payload["turn_id"] as? String)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if latestIsActive == nil {
-                            latestIsActive = true
-                        }
-                        if let turnID,
-                           !turnID.isEmpty,
-                           let timestamp = object["timestamp"] as? String,
-                           let eventDate = timestampFormatter.date(from: timestamp),
-                           eventDate >= recentEventCutoff,
-                           !recentTurnIDs.contains(turnID)
+                    let timestamp = object["timestamp"] as? String
+                    let eventDate = timestamp.flatMap(timestampFormatter.date(from:))
+
+                    if recordType == "event_msg",
+                       let eventType = payload["type"] as? String {
+                        if latestIsThinking == nil,
+                           let marker = CodexThinkingPhaseMarker.classify(
+                               recordType: recordType,
+                               payloadType: eventType
+                           )
                         {
-                            recentTurnIDs.append(turnID)
+                            latestIsThinking = marker == .thinking
                         }
-                    case "task_complete", "task_cancelled", "task_aborted":
-                        if latestIsActive == nil {
-                            latestIsActive = false
+                        switch eventType {
+                        case "task_started":
+                            let turnID = (payload["turn_id"] as? String)?
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if latestIsActive == nil {
+                                latestIsActive = true
+                            }
+                            if let turnID,
+                               !turnID.isEmpty,
+                               let eventDate,
+                               eventDate >= recentEventCutoff,
+                               !recentThinkingRevisionIDs.contains(turnID)
+                            {
+                                recentThinkingRevisionIDs.append(turnID)
+                            }
+                        case "task_complete", "task_cancelled", "task_aborted":
+                            if latestIsActive == nil {
+                                latestIsActive = false
+                            }
+                        default:
+                            break
                         }
-                    default:
-                        continue
+                    } else if recordType == "response_item",
+                              let itemType = payload["type"] as? String
+                    {
+                        if latestIsThinking == nil,
+                           let marker = CodexThinkingPhaseMarker.classify(
+                               recordType: recordType,
+                               payloadType: itemType
+                           )
+                        {
+                            latestIsThinking = marker == .thinking
+                        }
+                        if CodexThinkingPhaseMarker.startsThinkingRevision(
+                            recordType: recordType,
+                            payloadType: itemType
+                        ) {
+                            if let timestamp,
+                               let eventDate,
+                               eventDate >= recentEventCutoff
+                            {
+                                let revisionID = "\(timestamp):\(itemType)"
+                                if !recentThinkingRevisionIDs.contains(revisionID) {
+                                    recentThinkingRevisionIDs.append(revisionID)
+                                }
+                            }
+                        }
                     }
 
                     if latestIsActive != nil,
-                       let timestamp = object["timestamp"] as? String,
-                       let eventDate = timestampFormatter.date(from: timestamp),
+                       latestIsThinking != nil,
+                       latestIsThinking == false || !recentThinkingRevisionIDs.isEmpty
+                    {
+                        break lifecycleScan
+                    }
+
+                    if latestIsActive != nil,
+                       latestIsThinking != nil,
+                       let eventDate,
                        eventDate < recentEventCutoff
                     {
                         break lifecycleScan
                     }
                 }
 
-                guard chunkStartOffset > 0 else { break }
-                chunkEndOffset = min(
+                guard chunkStartOffset > 0,
+                      scanByteCount < UInt64(Self.maximumLifecycleScanBytes)
+                else { break }
+                scanByteCount = min(
                     fileEndOffset,
-                    chunkStartOffset + UInt64(Self.maximumLifecycleLineBytes)
+                    min(UInt64(Self.maximumLifecycleScanBytes), scanByteCount * 4)
                 )
             }
         } catch {
@@ -429,7 +492,8 @@ struct CodexSessionsProvider: Sendable {
 
         return CodexTaskLifecycle(
             isActive: latestIsActive ?? false,
-            recentTurnIDs: recentTurnIDs
+            isThinking: (latestIsActive ?? false) && (latestIsThinking ?? false),
+            recentThinkingRevisionIDs: recentThinkingRevisionIDs
         )
     }
 

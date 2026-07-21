@@ -9,9 +9,18 @@
 import Foundation
 
 struct KickbacksCreative: Decodable, Equatable {
+    let adId: String?
     let adText: String
     let clickUrl: URL
     let ts: Double?
+
+    var stableIdentity: String {
+        "\(adId ?? "legacy")|\(adText)|\(clickUrl.absoluteString)"
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.stableIdentity == rhs.stableIdentity
+    }
 }
 
 @MainActor
@@ -22,6 +31,7 @@ final class KickbacksIntegration: ObservableObject {
     private static let transientFailureGrace: TimeInterval = 15
 
     @Published private(set) var creative: KickbacksCreative?
+    @Published private(set) var presentedCreative: KickbacksCreative?
     @Published private(set) var isConnected = false
 
     private let helper = XPCHelperClient.shared
@@ -30,6 +40,7 @@ final class KickbacksIntegration: ObservableObject {
     private var isRefreshing = false
     private var refreshRequestedWhileBusy = false
     private var lastSuccessfulRefreshAt: Date?
+    private var presentationPolicy = KickbacksPresentationPolicy()
 
     private init() {
         startRefreshLoop()
@@ -42,12 +53,19 @@ final class KickbacksIntegration: ObservableObject {
     func setHasActiveWork(_ isActive: Bool) {
         guard hasActiveWork != isActive else { return }
         hasActiveWork = isActive
+        presentationPolicy.setHasActiveWork(isActive, at: Date())
+        synchronizePresentation()
         startRefreshLoop()
     }
 
-    func agentTurnDidStart() {
-        // Restarting wakes the loop immediately. Kickbacks still owns serving
-        // and rotation; Orbis only converges on its display-only creative.
+    func setHasThinkingWork(_: Bool) {
+        // Thinking transitions are used to request a fresh real creative, but
+        // they must not hide an ad while another Codex task remains active.
+    }
+
+    func agentThinkingDidStart() {
+        // Restarting wakes the cache reader immediately. Kickbacks still owns
+        // serving and rotation; Orbis only mirrors its display-only creative.
         startRefreshLoop()
     }
 
@@ -91,11 +109,25 @@ final class KickbacksIntegration: ObservableObject {
             }
             creative = nil
             isConnected = false
+            synchronizePresentation()
             return
         }
 
         creative = decoded
         isConnected = true
         lastSuccessfulRefreshAt = Date()
+        synchronizePresentation()
+    }
+
+    private func synchronizePresentation(at date: Date = Date()) {
+        let nextCreative = presentationPolicy.shouldPresentCreative(
+            hasCreative: creative != nil,
+            at: date
+        ) ? creative : nil
+
+        if presentedCreative != nextCreative {
+            presentedCreative = nextCreative
+        }
+
     }
 }

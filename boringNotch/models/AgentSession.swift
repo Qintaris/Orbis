@@ -149,7 +149,8 @@ final class AgentSessionsStore: ObservableObject {
     static let shared = AgentSessionsStore()
 
     private static let codexBookmarkKey = "agentSessions.codexHomeBookmark"
-    private static let refreshIntervalNanoseconds: UInt64 = 5_000_000_000
+    private static let activeRefreshIntervalNanoseconds: UInt64 = 1_000_000_000
+    private static let idleRefreshIntervalNanoseconds: UInt64 = 5_000_000_000
     private static let maxRecentIdleSessions = 40
 
     @Published private(set) var sessions: [AgentSession] = []
@@ -165,7 +166,8 @@ final class AgentSessionsStore: ObservableObject {
     @Published private(set) var queuedMessages: [String: [String]] = [:]
     @Published private(set) var latestCompletedSessionID: String?
     @Published private(set) var latestAttentionSessionID: String?
-    @Published private(set) var startedTurnGeneration = 0
+    @Published private(set) var startedThinkingGeneration = 0
+    @Published private(set) var thinkingSessionIDs = Set<String>()
 
     private var refreshTask: Task<Void, Never>?
     private var isRefreshing = false
@@ -202,6 +204,10 @@ final class AgentSessionsStore: ObservableObject {
 
     var hasActiveSessions: Bool {
         !activeSessions.isEmpty
+    }
+
+    var hasThinkingSessions: Bool {
+        !thinkingSessionIDs.isEmpty
     }
 
     var hasSessions: Bool {
@@ -403,7 +409,10 @@ final class AgentSessionsStore: ObservableObject {
             await refreshOnce()
 
             do {
-                try await Task.sleep(nanoseconds: Self.refreshIntervalNanoseconds)
+                let interval = hasActiveSessions
+                    ? Self.activeRefreshIntervalNanoseconds
+                    : Self.idleRefreshIntervalNanoseconds
+                try await Task.sleep(nanoseconds: interval)
             } catch {
                 return
             }
@@ -429,20 +438,21 @@ final class AgentSessionsStore: ObservableObject {
             }.value
 
             guard !Task.isCancelled else { return }
-            let recentTurnRevisions = Set(snapshots.flatMap { snapshot in
-                snapshot.recentTurnIDs.map { "\(snapshot.id):\($0)" }
+            let recentThinkingRevisions = Set(snapshots.flatMap { snapshot in
+                snapshot.recentThinkingRevisionIDs.map { "\(snapshot.id):\($0)" }
             })
-            let discoveredTurnCount = recentTurnRevisions
+            let discoveredThinkingCount = recentThinkingRevisions
                 .subtracting(observedTurnRevisions)
                 .count
-            observedTurnRevisions.formUnion(recentTurnRevisions)
+            observedTurnRevisions.formUnion(recentThinkingRevisions)
             if observedTurnRevisions.count > 2_048 {
-                observedTurnRevisions = recentTurnRevisions
+                observedTurnRevisions = recentThinkingRevisions
             }
-            if discoveredTurnCount > 0 {
-                startedTurnGeneration += discoveredTurnCount
+            if discoveredThinkingCount > 0 {
+                startedThinkingGeneration += discoveredThinkingCount
             }
             lifecycleActiveThreadIDs = Set(snapshots.filter(\.isActive).map(\.id))
+            thinkingSessionIDs = Set(snapshots.filter(\.isThinking).map(\.id))
             let previouslyActiveIDs = Set(
                 sessions
                     .filter { $0.status.isActive && managedActiveTurnIDs[$0.id] == nil }
@@ -690,6 +700,8 @@ final class AgentSessionsStore: ObservableObject {
             self.managedActiveTurnIDs[threadID] = turnID
             self.recentCompletions.removeValue(forKey: threadID)
             self.latestAttentionSessionID = threadID
+            self.thinkingSessionIDs.insert(threadID)
+            self.startedThinkingGeneration += 1
             self.updateSession(threadID) { session in
                 session.status = .working
                 session.summary = "Codex is working from Orbis"
@@ -698,6 +710,7 @@ final class AgentSessionsStore: ObservableObject {
         controlClient.onTurnCompleted = { [weak self] threadID, succeeded in
             guard let self else { return }
             self.managedActiveTurnIDs.removeValue(forKey: threadID)
+            self.thinkingSessionIDs.remove(threadID)
             if succeeded {
                 self.confirmedCompletedThreadIDs.insert(threadID)
             } else {

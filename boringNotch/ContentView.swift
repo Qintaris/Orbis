@@ -13,6 +13,12 @@ import KeyboardShortcuts
 import SwiftUI
 import SwiftUIIntrospect
 
+private struct KickbacksActivitySnapshot: Equatable {
+    let hasActiveWork: Bool
+    let hasThinkingWork: Bool
+    let thinkingGeneration: Int
+}
+
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: BoringViewModel
@@ -34,6 +40,7 @@ struct ContentView: View {
     @State private var horizontalMediaGestureFeedback: CGFloat = .zero
     @State private var isHoveringMusicArea = false
     @State private var isAgentQuickTaskComposerVisible = false
+    @State private var handledKickbacksThinkingGeneration = 0
 
     @State private var haptics: Bool = false
 
@@ -127,6 +134,14 @@ struct ContentView: View {
             && !isPointerOverNotch
             && !agentSessions.hasActiveSessions
             && agentSessions.latestCompletedSession != nil
+    }
+
+    private var kickbacksActivitySnapshot: KickbacksActivitySnapshot {
+        KickbacksActivitySnapshot(
+            hasActiveWork: agentSessions.hasActiveSessions,
+            hasThinkingWork: agentSessions.hasThinkingSessions,
+            thinkingGeneration: agentSessions.startedThinkingGeneration
+        )
     }
 
     private var notchSurfaceColor: Color {
@@ -233,13 +248,7 @@ struct ContentView: View {
                         updateAgentSessionNotchSize()
                     }
                     .onChange(of: agentSessions.activeCount) { _, _ in
-                        kickbacks.setHasActiveWork(agentSessions.hasActiveSessions)
                         updateAgentSessionNotchSize(allowShrink: !isHovering)
-                    }
-                    .onChange(of: agentSessions.startedTurnGeneration) { previous, current in
-                        if current > previous {
-                            kickbacks.agentTurnDidStart()
-                        }
                     }
                     .onChange(of: isAgentQuickTaskComposerVisible) { _, _ in
                         updateAgentSessionNotchSize()
@@ -277,8 +286,14 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .onAppear {
-                        kickbacks.setHasActiveWork(agentSessions.hasActiveSessions)
+                    .task(id: kickbacksActivitySnapshot) {
+                        let snapshot = kickbacksActivitySnapshot
+                        kickbacks.setHasActiveWork(snapshot.hasActiveWork)
+                        kickbacks.setHasThinkingWork(snapshot.hasThinkingWork)
+                        if snapshot.thinkingGeneration > handledKickbacksThinkingGeneration {
+                            kickbacks.agentThinkingDidStart()
+                            handledKickbacksThinkingGeneration = snapshot.thinkingGeneration
+                        }
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
@@ -405,13 +420,10 @@ struct ContentView: View {
                           }
                           .transition(.opacity)
                       } else if agentSessions.hasActiveSessions && vm.notchState == .closed && !vm.hideOnClosed {
-                          if kickbacks.isConnected, let creative = kickbacks.creative {
-                              KickbacksCompactAdView(creative: creative)
-                                  .transition(.opacity)
-                          } else {
-                              AgentSessionCompactStatusView(store: agentSessions)
-                                  .transition(.opacity)
-                          }
+                          AgentSessionClosedStatusView(
+                              store: agentSessions,
+                              kickbacks: kickbacks
+                          )
                       } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
                           MusicLiveActivity()
                               .frame(alignment: .center)
